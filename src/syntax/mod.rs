@@ -9,8 +9,8 @@ mod types;
 pub use context::Context;
 pub use env::Env;
 pub use expr::{
-    ArithCmp, ArithTerm, ArithTermView, ArrTerm, ArrTermView, Atom, Expr, Formula, FormulaView,
-    Proposition, Quantifier, Term,
+    AdtTerm, AdtTermView, ArithCmp, ArithTerm, ArithTermView, ArrTerm, ArrTermView, Atom, Expr,
+    Formula, FormulaView, Proposition, Quantifier, Term,
 };
 pub use pretty::ExprDisplay;
 pub use substitution::{nnf, rewrite, substitute, substitute_const, substitute_map};
