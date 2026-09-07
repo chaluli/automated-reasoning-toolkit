@@ -5,8 +5,8 @@ use hashbrown::{HashMap, HashSet};
 use crate::num::QQ;
 
 use super::expr::{
-    ArithCmp, ArithTerm, ArithTermView, ArrTerm, ArrTermView, Atom, Expr, ExprId, Formula,
-    FormulaView, Proposition, Quantifier, SExprNode, Term,
+    AdtTerm, AdtTermView, ArithCmp, ArithTerm, ArithTermView, ArrTerm, ArrTermView, Atom, Expr,
+    ExprId, Formula, FormulaView, Proposition, Quantifier, SExprNode, Term,
 };
 use super::symbol::{Symbol, SymbolSet};
 use super::types::{Typ, TypArith, TypFo, TypTerm};
@@ -134,6 +134,14 @@ impl<C> Context<C> {
 
     fn formula(&self, id: ExprId) -> Formula<C> {
         Formula {
+            id,
+            _phantom: PhantomData,
+        }
+    }
+
+    /// Construct a typed ADT handle from an ExprId.
+    pub(crate) fn adt(&self, id: ExprId) -> AdtTerm<C> {
+        AdtTerm {
             id,
             _phantom: PhantomData,
         }
@@ -534,6 +542,7 @@ impl<C> Context<C> {
                 Typ::Real => TypFo::Real,
                 Typ::Bool => TypFo::Bool,
                 Typ::Arr => TypFo::Arr,
+                Typ::Adt(s) => TypFo::Adt(*s),
             },
             SExprNode::Store(..) => TypFo::Arr,
             SExprNode::True
@@ -560,6 +569,7 @@ impl<C> Context<C> {
             TypFo::Int | TypFo::Real => Expr::ArithTerm(self.arith(id)),
             TypFo::Arr => Expr::ArrTerm(self.arr(id)),
             TypFo::Bool => Expr::Formula(self.formula(id)),
+            TypFo::Adt(_) => Expr::AdtTerm(self.adt(id)),
         }
     }
 
@@ -696,6 +706,62 @@ impl<C> Context<C> {
         }
     }
 
+    /// Destructure an algebraic data type term.
+    pub fn view_adt_term(&self, t: AdtTerm<C>) -> AdtTermView<C> {
+        match self.get_node(t.id) {
+            SExprNode::App(sym, args) => {
+                if args.is_empty() {
+                    AdtTermView::Const(*sym)
+                } else {
+                    let exprs: Vec<Expr<C>> = args.iter().map(|id| self.id_to_expr(*id)).collect();
+                    AdtTermView::Constructor {
+                        constructor: *sym,
+                        args: exprs,
+                    }
+                }
+            }
+            SExprNode::Var(idx, typ) => {
+                let sort = match typ {
+                    TypFo::Adt(s) => *s,
+                    _ => Symbol::from_raw(0),
+                };
+                AdtTermView::Var(*idx, sort)
+            }
+            SExprNode::Ite(cond, then_, else_) => {
+                AdtTermView::Ite(self.formula(*cond), self.adt(*then_), self.adt(*else_))
+            }
+            #[expect(
+                clippy::unreachable,
+                reason = "AdtTerm<C> is only constructed by mk_* APIs that intern ADT-sorted SExprNodes; reaching this arm means an ill-typed handle was forged or the invariant is broken."
+            )]
+            _ => unreachable!("view_adt_term: non-ADT SExprNode under AdtTerm handle"),
+        }
+    }
+
+    /// Create an ADT variable with a specific ADT sort symbol.
+    pub fn mk_adt_var(&mut self, index: u32, sort: Symbol) -> AdtTerm<C> {
+        let id = self.intern(SExprNode::Var(index, TypFo::Adt(sort)));
+        self.adt(id)
+    }
+
+    /// Create an ADT constructor application or constant.
+    pub fn mk_adt_app(&mut self, sym: Symbol, args: &[Expr<C>]) -> AdtTerm<C> {
+        let ids: Vec<ExprId> = args.iter().map(|e| e.id()).collect();
+        let id = self.intern(SExprNode::App(sym, ids));
+        self.adt(id)
+    }
+
+    /// If-then-else for ADT terms.
+    pub fn mk_adt_ite(
+        &mut self,
+        cond: Formula<C>,
+        then_: AdtTerm<C>,
+        else_: AdtTerm<C>,
+    ) -> AdtTerm<C> {
+        let id = self.intern(SExprNode::Ite(cond.id, then_.id, else_.id));
+        self.adt(id)
+    }
+
     /// Destructure a formula.
     pub fn view_formula(&self, f: Formula<C>) -> FormulaView<C> {
         match self.get_node(f.id) {
@@ -754,6 +820,10 @@ impl<C> Context<C> {
                 TypArith::Real => TypTerm::Real,
             },
             Term::Arr(_) => TypTerm::Arr,
+            Term::Adt(a) => match self.id_typ(a.id) {
+                TypFo::Adt(s) => TypTerm::Adt(s),
+                _ => TypTerm::Int,
+            },
         }
     }
 }

@@ -1,0 +1,69 @@
+# =============================================================================
+# Rust & Cargo Build Artifacts
+# =============================================================================
+/target/
+**/*.rs.bk
+*.profraw
+*.profdata
+cargo-timing.html
+
+# =============================================================================
+# IDEs and Editors
+# =============================================================================
+# JetBrains (IntelliJ, CLion, RustRover, PyCharm, etc.)
+.idea/
+*.iml
+cmake-build-*/
+
+/resources/*
+
+# Visual Studio Code / Antigravity IDE
+.vscode/
+*.code-workspace
+.history/
+
+# Vim / Emacs / Sublime / generic swap and backups
+*~
+*.swp
+*.swo
+*.bak
+*.tmp
+*.orig
+.#*
+\#*#
+
+# =============================================================================
+# Operating System Files
+# =============================================================================
+# macOS
+.DS_Store
+.DS_Store?
+._*
+.Spotlight-V100
+.Trashes
+
+# Windows
+[Tt]humbs.db
+[Tt]humbs.db:encryptable
+ehthumbs.db
+ehthumbs_vista.db
+[Dd]esktop.ini
+
+# =============================================================================
+# Automated Reasoning, SMT Solvers & Benchmark Artifacts
+# =============================================================================
+scratch/
+*.smt2.tmp
+*.smt_out
+*.z3-trace
+*.model
+*.proof
+*.log
+
+# =============================================================================
+# Environment & Local Configuration
+# =============================================================================
+.env
+.env.*
+!.env.example
+rust-toolchain.toml.local

@@ -73,22 +73,30 @@ pub struct ArrTerm<C> {
     pub(crate) _phantom: PhantomData<C>,
 }
 
+/// An algebraic data type term.
+pub struct AdtTerm<C> {
+    pub(crate) id: ExprId,
+    pub(crate) _phantom: PhantomData<C>,
+}
+
 /// A boolean formula.
 pub struct Formula<C> {
     pub(crate) id: ExprId,
     pub(crate) _phantom: PhantomData<C>,
 }
 
-/// A generic term (either arithmetic or array).
+/// A generic term (arithmetic, array, or algebraic data type).
 pub enum Term<C> {
     Arith(ArithTerm<C>),
     Arr(ArrTerm<C>),
+    Adt(AdtTerm<C>),
 }
 
 /// Any expression (term or formula).
 pub enum Expr<C> {
     ArithTerm(ArithTerm<C>),
     ArrTerm(ArrTerm<C>),
+    AdtTerm(AdtTerm<C>),
     Formula(Formula<C>),
 }
 
@@ -118,6 +126,7 @@ macro_rules! impl_handle_traits {
 
 impl_handle_traits!(ArithTerm);
 impl_handle_traits!(ArrTerm);
+impl_handle_traits!(AdtTerm);
 impl_handle_traits!(Formula);
 
 macro_rules! impl_enum_traits {
@@ -155,8 +164,8 @@ macro_rules! impl_enum_traits {
     };
 }
 
-impl_enum_traits!(Term { Arith(ArithTerm), Arr(ArrTerm) });
-impl_enum_traits!(Expr { ArithTerm(ArithTerm), ArrTerm(ArrTerm), Formula(Formula) });
+impl_enum_traits!(Term { Arith(ArithTerm), Arr(ArrTerm), Adt(AdtTerm) });
+impl_enum_traits!(Expr { ArithTerm(ArithTerm), ArrTerm(ArrTerm), AdtTerm(AdtTerm), Formula(Formula) });
 
 impl<C> From<ArithTerm<C>> for Expr<C> {
     fn from(t: ArithTerm<C>) -> Self {
@@ -167,6 +176,12 @@ impl<C> From<ArithTerm<C>> for Expr<C> {
 impl<C> From<ArrTerm<C>> for Expr<C> {
     fn from(t: ArrTerm<C>) -> Self {
         Self::ArrTerm(t)
+    }
+}
+
+impl<C> From<AdtTerm<C>> for Expr<C> {
+    fn from(t: AdtTerm<C>) -> Self {
+        Self::AdtTerm(t)
     }
 }
 
@@ -181,6 +196,7 @@ impl<C> From<Term<C>> for Expr<C> {
         match t {
             Term::Arith(a) => Self::ArithTerm(a),
             Term::Arr(a) => Self::ArrTerm(a),
+            Term::Adt(a) => Self::AdtTerm(a),
         }
     }
 }
@@ -194,6 +210,12 @@ impl<C> From<ArithTerm<C>> for Term<C> {
 impl<C> From<ArrTerm<C>> for Term<C> {
     fn from(t: ArrTerm<C>) -> Self {
         Self::Arr(t)
+    }
+}
+
+impl<C> From<AdtTerm<C>> for Term<C> {
+    fn from(t: AdtTerm<C>) -> Self {
+        Self::Adt(t)
     }
 }
 
@@ -211,6 +233,12 @@ impl<C> std::fmt::Debug for ArrTerm<C> {
     }
 }
 
+impl<C> std::fmt::Debug for AdtTerm<C> {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "AdtTerm(#{})", self.id.0)
+    }
+}
+
 impl<C> std::fmt::Debug for Formula<C> {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         write!(f, "Formula(#{})", self.id.0)
@@ -225,6 +253,7 @@ impl<C> Expr<C> {
         match self {
             Self::ArithTerm(t) => t.id,
             Self::ArrTerm(t) => t.id,
+            Self::AdtTerm(t) => t.id,
             Self::Formula(f) => f.id,
         }
     }
@@ -235,6 +264,7 @@ impl<C> Term<C> {
         match self {
             Self::Arith(t) => t.id,
             Self::Arr(t) => t.id,
+            Self::Adt(t) => t.id,
         }
     }
 }
@@ -295,6 +325,19 @@ pub enum ArrTermView<C> {
     Var(u32),
     Store(ArrTerm<C>, ArithTerm<C>, ArithTerm<C>),
     Ite(Formula<C>, ArrTerm<C>, ArrTerm<C>),
+}
+
+/// Destructured view of an algebraic data type term.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum AdtTermView<C> {
+    Constructor {
+        constructor: Symbol,
+        args: Vec<Expr<C>>,
+    },
+    Var(u32, Symbol),
+    Const(Symbol),
+    App(Symbol, Vec<Expr<C>>),
+    Ite(Formula<C>, AdtTerm<C>, AdtTerm<C>),
 }
 
 /// Destructured view of a formula.

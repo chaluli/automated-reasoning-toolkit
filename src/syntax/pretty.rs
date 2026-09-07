@@ -23,8 +23,8 @@ use std::fmt;
 
 use super::context::Context;
 use super::expr::{
-    ArithCmp, ArithTerm, ArithTermView, ArrTerm, ArrTermView, Atom, Expr, Formula, FormulaView,
-    Proposition, Quantifier,
+    AdtTerm, AdtTermView, ArithCmp, ArithTerm, ArithTermView, ArrTerm, ArrTermView, Atom, Expr,
+    Formula, FormulaView, Proposition, Quantifier,
 };
 
 /// `Display` adapter produced by [`Context::display`].
@@ -35,14 +35,14 @@ pub struct ExprDisplay<'a, C> {
 }
 
 impl<C> Context<C> {
-    /// Return a `Display` adapter that pretty-prints `e` against this context.
+    /// Return a `Display` wrapper for an expression.
     ///
-    /// Accepts any handle convertible to `Expr<C>` (`ArithTerm`, `ArrTerm`,
-    /// `Formula`, `Term`, or `Expr` itself).
-    pub fn display<E: Into<Expr<C>>>(&self, e: E) -> ExprDisplay<'_, C> {
+    /// Accepts any type that converts to `Expr<C>`: `Formula<C>`, `ArithTerm<C>`,
+    /// `ArrTerm<C>`, `AdtTerm<C>`, `Term<C>`, or `Expr<C>`.
+    pub fn display<E: Into<Expr<C>>>(&self, expr: E) -> ExprDisplay<'_, C> {
         ExprDisplay {
             ctx: self,
-            expr: e.into(),
+            expr: expr.into(),
         }
     }
 }
@@ -67,6 +67,7 @@ fn fmt_expr<C>(
     match e {
         Expr::ArithTerm(t) => fmt_arith(ctx, env, t, f),
         Expr::ArrTerm(t) => fmt_arr(ctx, env, t, f),
+        Expr::AdtTerm(t) => fmt_adt(ctx, env, t, f),
         Expr::Formula(p) => fmt_formula(ctx, env, p, f),
     }
 }
@@ -144,6 +145,35 @@ fn fmt_arr<C>(
             fmt_arr(ctx, env, then_, f)?;
             write!(f, " else ")?;
             fmt_arr(ctx, env, else_, f)?;
+            write!(f, ")")
+        }
+    }
+}
+
+// ---------------------------------------------------------------------------
+// ADT terms
+// ---------------------------------------------------------------------------
+
+fn fmt_adt<C>(
+    ctx: &Context<C>,
+    env: &mut Vec<String>,
+    t: AdtTerm<C>,
+    f: &mut fmt::Formatter<'_>,
+) -> fmt::Result {
+    match ctx.view_adt_term(t) {
+        AdtTermView::Const(sym) => write!(f, "{}", ctx.show_symbol(sym)),
+        AdtTermView::App(sym, args) => fmt_app(ctx, env, ctx.show_symbol(sym), &args, f),
+        AdtTermView::Constructor { constructor, args } => {
+            fmt_app(ctx, env, ctx.show_symbol(constructor), &args, f)
+        }
+        AdtTermView::Var(i, _) => fmt_var(env, i, f),
+        AdtTermView::Ite(c, then_, else_) => {
+            write!(f, "(if ")?;
+            fmt_formula(ctx, env, c, f)?;
+            write!(f, " then ")?;
+            fmt_adt(ctx, env, then_, f)?;
+            write!(f, " else ")?;
+            fmt_adt(ctx, env, else_, f)?;
             write!(f, ")")
         }
     }
