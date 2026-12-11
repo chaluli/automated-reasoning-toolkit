@@ -5,8 +5,19 @@
 //! Instead, [`Context::display`] returns an [`ExprDisplay`] adapter that
 //! borrows the context and implements `Display`.
 //!
-//! ```ignore
-//! let s = format!("{}", ctx.display(formula));
+//! ```
+//! use automated_reasoning_toolkit::syntax::{Context, Expr, Typ, TypFo};
+//!
+//! let s = Context::scope(|mut ctx| {
+//!     let x = ctx.mk_symbol("x", Typ::Int);
+//!     let Ok(Expr::ArithTerm(x)) = ctx.mk_const(x) else { unreachable!() };
+//!     let v = ctx.mk_var(0, TypFo::Int);
+//!     let Expr::ArithTerm(v) = v else { unreachable!() };
+//!     let le = ctx.mk_leq(x, v);
+//!     let phi = ctx.mk_forall("y", TypFo::Int, le).unwrap();
+//!     ctx.display(phi).to_string()
+//! });
+//! assert!(s.contains("forall y : int."));
 //! ```
 //!
 //! Output uses ASCII infix notation:
@@ -17,7 +28,8 @@
 //!   - if-then-else: `(if c then t else e)`
 //!
 //! Bound de Bruijn variables are printed using the binder's name; free
-//! variables print as `#<index>`.
+//! variables print as `#<index>`, where the index is relative to the whole
+//! printed expression (the index reported by `Context::free_vars`).
 
 use std::fmt;
 
@@ -29,17 +41,22 @@ use super::expr::{
 
 /// `Display` adapter produced by [`Context::display`].
 #[derive(Debug)]
-pub struct ExprDisplay<'a, C> {
-    ctx: &'a Context<C>,
-    expr: Expr<C>,
+pub struct ExprDisplay<'a, 'id> {
+    ctx: &'a Context<'id>,
+    expr: Expr<'id>,
 }
 
-impl<C> Context<C> {
+impl<'id> Context<'id> {
     /// Return a `Display` adapter that pretty-prints `e` against this context.
     ///
-    /// Accepts any handle convertible to `Expr<C>` (`ArithTerm`, `ArrTerm`,
+    /// Accepts any handle convertible to `Expr<'id>` (`ArithTerm`, `ArrTerm`,
     /// `Formula`, `Term`, or `Expr` itself).
-    pub fn display<E: Into<Expr<C>>>(&self, e: E) -> ExprDisplay<'_, C> {
+    ///
+    /// The output is for people to read, not a serialisation: bound
+    /// variables print as their binder's name without renaming to avoid
+    /// shadowing, and symbol names need not be unique, so different
+    /// expressions can print the same way.
+    pub fn display<E: Into<Expr<'id>>>(&self, e: E) -> ExprDisplay<'_, 'id> {
         ExprDisplay {
             ctx: self,
             expr: e.into(),
@@ -47,138 +64,109 @@ impl<C> Context<C> {
     }
 }
 
-impl<C> fmt::Display for ExprDisplay<'_, C> {
+impl<'id> fmt::Display for ExprDisplay<'_, 'id> {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        // An explicit work stack instead of recursion, so that deep
+        // expressions cannot overflow the call stack. Items are processed in
+        // order; `Bind`/`Unbind` track the names of enclosing binders.
         let mut env: Vec<String> = Vec::new();
-        fmt_expr(self.ctx, &mut env, self.expr, f)
+        let mut stack = vec![Item::Expr(self.expr)];
+        while let Some(item) = stack.pop() {
+            match item {
+                Item::Text(text) => f.write_str(&text)?,
+                Item::Bind(name) => env.push(name),
+                Item::Unbind => {
+                    env.pop();
+                }
+                Item::Expr(e) => {
+                    let items = expand(self.ctx, &env, e);
+                    stack.extend(items.into_iter().rev());
+                }
+            }
+        }
+        Ok(())
     }
 }
 
-// ---------------------------------------------------------------------------
-// Dispatch
-// ---------------------------------------------------------------------------
+/// A unit of pending output.
+enum Item<'id> {
+    Text(String),
+    Expr(Expr<'id>),
+    /// Enter the scope of a binder with this name.
+    Bind(String),
+    /// Leave the innermost binder's scope.
+    Unbind,
+}
 
-fn fmt_expr<C>(
-    ctx: &Context<C>,
-    env: &mut Vec<String>,
-    e: Expr<C>,
-    f: &mut fmt::Formatter<'_>,
-) -> fmt::Result {
+fn text<'id>(s: impl Into<String>) -> Item<'id> {
+    Item::Text(s.into())
+}
+
+/// The output for `e`, one level deep: text, with subexpressions left as
+/// [`Item::Expr`] to be expanded in turn.
+fn expand<'id>(ctx: &Context<'id>, env: &[String], e: Expr<'id>) -> Vec<Item<'id>> {
     match e {
-        Expr::ArithTerm(t) => fmt_arith(ctx, env, t, f),
-        Expr::ArrTerm(t) => fmt_arr(ctx, env, t, f),
-        Expr::Formula(p) => fmt_formula(ctx, env, p, f),
+        Expr::ArithTerm(t) => expand_arith(ctx, env, t),
+        Expr::ArrTerm(t) => expand_arr(ctx, env, t),
+        Expr::Formula(p) => expand_formula(ctx, env, p),
     }
 }
 
-// ---------------------------------------------------------------------------
-// Arithmetic terms
-// ---------------------------------------------------------------------------
-
-fn fmt_arith<C>(
-    ctx: &Context<C>,
-    env: &mut Vec<String>,
-    t: ArithTerm<C>,
-    f: &mut fmt::Formatter<'_>,
-) -> fmt::Result {
+fn expand_arith<'id>(ctx: &Context<'id>, env: &[String], t: ArithTerm<'id>) -> Vec<Item<'id>> {
     match ctx.view_arith_term(t) {
-        ArithTermView::Real(q) => write!(f, "{q}"),
-        ArithTermView::App(sym, args) => fmt_app(ctx, env, ctx.show_symbol(sym), &args, f),
-        ArithTermView::Var(i, _) => fmt_var(env, i, f),
-        ArithTermView::Add(cs) => fmt_nary_arith(ctx, env, &cs, " + ", f),
-        ArithTermView::Mul(cs) => fmt_nary_arith(ctx, env, &cs, " * ", f),
-        ArithTermView::Div(a, b) => fmt_binop_arith(ctx, env, a, " / ", b, f),
-        ArithTermView::Mod(a, b) => fmt_binop_arith(ctx, env, a, " mod ", b, f),
-        ArithTermView::Floor(a) => {
-            write!(f, "floor(")?;
-            fmt_arith(ctx, env, a, f)?;
-            write!(f, ")")
-        }
-        ArithTermView::Neg(a) => {
-            write!(f, "-")?;
-            fmt_arith(ctx, env, a, f)
-        }
-        ArithTermView::Ite(c, then_, else_) => {
-            write!(f, "(if ")?;
-            fmt_formula(ctx, env, c, f)?;
-            write!(f, " then ")?;
-            fmt_arith(ctx, env, then_, f)?;
-            write!(f, " else ")?;
-            fmt_arith(ctx, env, else_, f)?;
-            write!(f, ")")
-        }
+        ArithTermView::Real(q) => vec![text(q.to_string())],
+        ArithTermView::App(sym, args) => app(ctx.show_symbol(sym), &args),
+        ArithTermView::Var(i, _) => vec![var(env, i)],
+        ArithTermView::Add(cs) => nary(&cs, " + "),
+        ArithTermView::Mul(cs) => nary(&cs, " * "),
+        ArithTermView::Div(a, b) => binop(a, " / ", b),
+        ArithTermView::Mod(a, b) => binop(a, " mod ", b),
+        ArithTermView::Floor(a) => vec![text("floor("), a.into_item(), text(")")],
+        ArithTermView::Neg(a) => vec![text("-"), a.into_item()],
+        ArithTermView::Ite(c, then_, else_) => ite(c, then_, else_),
         ArithTermView::Select(arr, idx) => {
-            fmt_arr(ctx, env, arr, f)?;
-            write!(f, "[")?;
-            fmt_arith(ctx, env, idx, f)?;
-            write!(f, "]")
+            vec![arr.into_item(), text("["), idx.into_item(), text("]")]
         }
     }
 }
 
-// ---------------------------------------------------------------------------
-// Array terms
-// ---------------------------------------------------------------------------
-
-fn fmt_arr<C>(
-    ctx: &Context<C>,
-    env: &mut Vec<String>,
-    t: ArrTerm<C>,
-    f: &mut fmt::Formatter<'_>,
-) -> fmt::Result {
+fn expand_arr<'id>(ctx: &Context<'id>, env: &[String], t: ArrTerm<'id>) -> Vec<Item<'id>> {
     match ctx.view_arr_term(t) {
-        ArrTermView::App(sym, args) => fmt_app(ctx, env, ctx.show_symbol(sym), &args, f),
-        ArrTermView::Var(i) => fmt_var(env, i, f),
-        ArrTermView::Store(arr, idx, val) => {
-            fmt_arr(ctx, env, arr, f)?;
-            write!(f, "[")?;
-            fmt_arith(ctx, env, idx, f)?;
-            write!(f, " := ")?;
-            fmt_arith(ctx, env, val, f)?;
-            write!(f, "]")
-        }
-        ArrTermView::Ite(c, then_, else_) => {
-            write!(f, "(if ")?;
-            fmt_formula(ctx, env, c, f)?;
-            write!(f, " then ")?;
-            fmt_arr(ctx, env, then_, f)?;
-            write!(f, " else ")?;
-            fmt_arr(ctx, env, else_, f)?;
-            write!(f, ")")
-        }
+        ArrTermView::App(sym, args) => app(ctx.show_symbol(sym), &args),
+        ArrTermView::Var(i) => vec![var(env, i)],
+        ArrTermView::Store(arr, idx, val) => vec![
+            arr.into_item(),
+            text("["),
+            idx.into_item(),
+            text(" := "),
+            val.into_item(),
+            text("]"),
+        ],
+        ArrTermView::Ite(c, then_, else_) => ite(c, then_, else_),
     }
 }
 
-// ---------------------------------------------------------------------------
-// Formulas
-// ---------------------------------------------------------------------------
-
-fn fmt_formula<C>(
-    ctx: &Context<C>,
-    env: &mut Vec<String>,
-    p: Formula<C>,
-    f: &mut fmt::Formatter<'_>,
-) -> fmt::Result {
+fn expand_formula<'id>(ctx: &Context<'id>, env: &[String], p: Formula<'id>) -> Vec<Item<'id>> {
     match ctx.view_formula(p) {
-        FormulaView::True => write!(f, "true"),
-        FormulaView::False => write!(f, "false"),
-        FormulaView::And(cs) => fmt_nary_formula(ctx, env, &cs, " && ", "true", f),
-        FormulaView::Or(cs) => fmt_nary_formula(ctx, env, &cs, " || ", "false", f),
-        FormulaView::Not(q) => {
-            write!(f, "!")?;
-            fmt_formula(ctx, env, q, f)
-        }
+        FormulaView::True => vec![text("true")],
+        FormulaView::False => vec![text("false")],
+        FormulaView::And(cs) if cs.is_empty() => vec![text("true")],
+        FormulaView::Or(cs) if cs.is_empty() => vec![text("false")],
+        FormulaView::And(cs) => nary(&cs, " && "),
+        FormulaView::Or(cs) => nary(&cs, " || "),
+        FormulaView::Not(q) => vec![text("!"), q.into_item()],
         FormulaView::Quantify(q, name, typ, body) => {
             let kw = match q {
                 Quantifier::Forall => "forall",
                 Quantifier::Exists => "exists",
             };
-            write!(f, "({kw} {name} : {typ}. ")?;
-            env.push(name);
-            let res = fmt_formula(ctx, env, body, f);
-            env.pop();
-            res?;
-            write!(f, ")")
+            vec![
+                text(format!("({kw} {name} : {typ}. ")),
+                Item::Bind(name),
+                body.into_item(),
+                Item::Unbind,
+                text(")"),
+            ]
         }
         FormulaView::Atom(Atom::Arith(cmp, a, b)) => {
             let op = match cmp {
@@ -186,209 +174,150 @@ fn fmt_formula<C>(
                 ArithCmp::Leq => " <= ",
                 ArithCmp::Lt => " < ",
             };
-            fmt_binop_arith(ctx, env, a, op, b, f)
+            binop(a, op, b)
         }
-        FormulaView::Atom(Atom::ArrEq(a, b)) => {
-            write!(f, "(")?;
-            fmt_arr(ctx, env, a, f)?;
-            write!(f, " = ")?;
-            fmt_arr(ctx, env, b, f)?;
-            write!(f, ")")
-        }
-        FormulaView::Proposition(Proposition::Var(i)) => fmt_var(env, i, f),
-        FormulaView::Proposition(Proposition::App(sym, args)) => {
-            fmt_app(ctx, env, ctx.show_symbol(sym), &args, f)
-        }
-        FormulaView::Ite(c, then_, else_) => {
-            write!(f, "(if ")?;
-            fmt_formula(ctx, env, c, f)?;
-            write!(f, " then ")?;
-            fmt_formula(ctx, env, then_, f)?;
-            write!(f, " else ")?;
-            fmt_formula(ctx, env, else_, f)?;
-            write!(f, ")")
-        }
+        FormulaView::Atom(Atom::ArrEq(a, b)) => binop(a, " = ", b),
+        FormulaView::Proposition(Proposition::Var(i)) => vec![var(env, i)],
+        FormulaView::Proposition(Proposition::App(sym, args)) => app(ctx.show_symbol(sym), &args),
+        FormulaView::Ite(c, then_, else_) => ite(c, then_, else_),
     }
 }
 
-// ---------------------------------------------------------------------------
-// Helpers
-// ---------------------------------------------------------------------------
+/// Conversion of a handle into a pending subexpression.
+trait IntoItem<'id> {
+    fn into_item(self) -> Item<'id>;
+}
 
-fn fmt_var(env: &[String], i: u32, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+impl<'id, E: Into<Expr<'id>>> IntoItem<'id> for E {
+    fn into_item(self) -> Item<'id> {
+        Item::Expr(self.into())
+    }
+}
+
+fn var<'id>(env: &[String], i: u32) -> Item<'id> {
     let idx = i as usize;
-    if let Some(j) = env.len().checked_sub(idx + 1) {
-        if let Some(name) = env.get(j) {
-            return write!(f, "{name}");
-        }
+    match env.len().checked_sub(idx + 1).and_then(|j| env.get(j)) {
+        Some(name) => text(name.clone()),
+        // Free: print the index relative to the whole expression, so a free
+        // variable prints the same way at every binder depth.
+        None => text(format!("#{}", idx - env.len())),
     }
-    write!(f, "#{i}")
 }
 
-fn fmt_app<C>(
-    ctx: &Context<C>,
-    env: &mut Vec<String>,
-    name: &str,
-    args: &[Expr<C>],
-    f: &mut fmt::Formatter<'_>,
-) -> fmt::Result {
+fn app<'id>(name: &str, args: &[Expr<'id>]) -> Vec<Item<'id>> {
     if args.is_empty() {
-        return write!(f, "{name}");
+        return vec![text(name)];
     }
-    write!(f, "{name}(")?;
+    let mut items = vec![text(format!("{name}("))];
     for (i, arg) in args.iter().enumerate() {
         if i > 0 {
-            write!(f, ", ")?;
+            items.push(text(", "));
         }
-        fmt_expr(ctx, env, *arg, f)?;
+        items.push(Item::Expr(*arg));
     }
-    write!(f, ")")
+    items.push(text(")"));
+    items
 }
 
-fn fmt_binop_arith<C>(
-    ctx: &Context<C>,
-    env: &mut Vec<String>,
-    a: ArithTerm<C>,
-    op: &str,
-    b: ArithTerm<C>,
-    f: &mut fmt::Formatter<'_>,
-) -> fmt::Result {
-    write!(f, "(")?;
-    fmt_arith(ctx, env, a, f)?;
-    write!(f, "{op}")?;
-    fmt_arith(ctx, env, b, f)?;
-    write!(f, ")")
+fn binop<'id>(a: impl IntoItem<'id>, op: &str, b: impl IntoItem<'id>) -> Vec<Item<'id>> {
+    vec![text("("), a.into_item(), text(op), b.into_item(), text(")")]
 }
 
-fn fmt_nary_arith<C>(
-    ctx: &Context<C>,
-    env: &mut Vec<String>,
-    terms: &[ArithTerm<C>],
-    sep: &str,
-    f: &mut fmt::Formatter<'_>,
-) -> fmt::Result {
-    write!(f, "(")?;
+fn nary<'id, E: Copy + IntoItem<'id>>(terms: &[E], sep: &str) -> Vec<Item<'id>> {
+    let mut items = vec![text("(")];
     for (i, t) in terms.iter().enumerate() {
         if i > 0 {
-            write!(f, "{sep}")?;
+            items.push(text(sep));
         }
-        fmt_arith(ctx, env, *t, f)?;
+        items.push(t.into_item());
     }
-    write!(f, ")")
+    items.push(text(")"));
+    items
 }
 
-fn fmt_nary_formula<C>(
-    ctx: &Context<C>,
-    env: &mut Vec<String>,
-    terms: &[Formula<C>],
-    sep: &str,
-    empty: &str,
-    f: &mut fmt::Formatter<'_>,
-) -> fmt::Result {
-    if terms.is_empty() {
-        return write!(f, "{empty}");
-    }
-    write!(f, "(")?;
-    for (i, t) in terms.iter().enumerate() {
-        if i > 0 {
-            write!(f, "{sep}")?;
-        }
-        fmt_formula(ctx, env, *t, f)?;
-    }
-    write!(f, ")")
+fn ite<'id>(
+    c: Formula<'id>,
+    then_: impl IntoItem<'id>,
+    else_: impl IntoItem<'id>,
+) -> Vec<Item<'id>> {
+    vec![
+        text("(if "),
+        c.into_item(),
+        text(" then "),
+        then_.into_item(),
+        text(" else "),
+        else_.into_item(),
+        text(")"),
+    ]
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-    use crate::syntax::types::{Typ, TypFo};
+mod properties {
+    //! The printed form is not fully specified (e.g. parenthesisation), so
+    //! only the guarantees in the module documentation are tested. A
+    //! print/parse round trip is the natural specification once a parser
+    //! exists.
 
-    #[derive(Debug, PartialEq, Eq)]
-    enum TestCtx {}
+    use std::collections::BTreeSet;
 
-    #[test]
-    fn test_display_arith_basic() {
-        let mut ctx = Context::<TestCtx>::new();
-        let a = ctx.mk_int(2);
-        let b = ctx.mk_int(3);
-        let sum = ctx.mk_add(&[a, b]);
-        assert_eq!(format!("{}", ctx.display(sum)), "(2 + 3)");
+    use proptest::prelude::*;
+
+    use crate::syntax::testing::{formula, with_fixture};
+
+    /// The indices `i` of all `#i` tokens in `s`.
+    fn hash_vars(s: &str) -> BTreeSet<u32> {
+        s.split('#')
+            .skip(1)
+            .filter_map(|rest| {
+                let digits: String = rest.chars().take_while(char::is_ascii_digit).collect();
+                digits.parse().ok()
+            })
+            .collect()
     }
 
-    #[test]
-    fn test_display_named_const_and_app() {
-        let mut ctx = Context::<TestCtx>::new();
-        let x = ctx.mk_symbol("x", Typ::Int);
-        let f = ctx.mk_symbol("f", Typ::Fun(vec![TypFo::Int], TypFo::Int));
-        let x_const = ctx.mk_const(x);
-        let app = ctx.mk_app(f, &[x_const]);
-        assert_eq!(format!("{}", ctx.display(app)), "f(x)");
-    }
-
-    #[test]
-    fn test_display_formula_relations() {
-        let mut ctx = Context::<TestCtx>::new();
-        let one = ctx.mk_int(1);
-        let two = ctx.mk_int(2);
-        let lt = ctx.mk_lt(one, two);
-        let leq = ctx.mk_leq(one, two);
-        let eq = ctx.mk_eq(one, two);
-        assert_eq!(format!("{}", ctx.display(lt)), "(1 < 2)");
-        assert_eq!(format!("{}", ctx.display(leq)), "(1 <= 2)");
-        assert_eq!(format!("{}", ctx.display(eq)), "(1 = 2)");
-    }
-
-    #[test]
-    fn test_display_and_or_not() {
-        let mut ctx = Context::<TestCtx>::new();
-        let t = ctx.mk_true();
-        let fls = ctx.mk_false();
-        let and = ctx.mk_and(&[t, fls]);
-        let or = ctx.mk_or(&[t, fls]);
-        let not_t = ctx.mk_not(t);
-        assert_eq!(format!("{}", ctx.display(and)), "(true && false)");
-        assert_eq!(format!("{}", ctx.display(or)), "(true || false)");
-        assert_eq!(format!("{}", ctx.display(not_t)), "!true");
-    }
-
-    #[test]
-    fn test_display_quantifier_uses_bound_name() {
-        let mut ctx = Context::<TestCtx>::new();
-        let v0 = ctx.mk_var(0, TypFo::Int);
-        let one = ctx.mk_int(1);
-        // Build (v0 < 1) where v0 is the de Bruijn var, then bind it.
-        if let Expr::ArithTerm(v) = v0 {
-            let body = ctx.mk_lt(v, one);
-            let quant = ctx.mk_forall("x", TypFo::Int, body);
-            assert_eq!(
-                format!("{}", ctx.display(quant)),
-                "(forall x : int. (x < 1))"
-            );
-        } else {
-            panic!("expected ArithTerm");
+    proptest! {
+        /// Free variables print as `#i`, and nothing else does.
+        #[test]
+        fn free_variables_print_as_hash_index(phi in formula()) {
+            with_fixture(|fx| {
+                let phi = fx.formula(&phi);
+                let printed = fx.ctx.display(phi).to_string();
+                let free: BTreeSet<u32> = fx.ctx.free_vars(phi)?.into_keys().collect();
+                prop_assert_eq!(hash_vars(&printed), free);
+                Ok(())
+            })?;
         }
-    }
 
-    #[test]
-    fn test_display_array_select_store() {
-        let mut ctx = Context::<TestCtx>::new();
-        let a_sym = ctx.mk_symbol("a", Typ::Arr);
-        let arr = match ctx.mk_const(a_sym) {
-            Expr::ArrTerm(a) => a,
-            _ => panic!("expected ArrTerm"),
-        };
-        let i = ctx.mk_int(0);
-        let v = ctx.mk_int(7);
-        let sel = ctx.mk_select(arr, i);
-        let stored = ctx.mk_store(arr, i, v);
-        assert_eq!(format!("{}", ctx.display(sel)), "a[0]");
-        assert_eq!(format!("{}", ctx.display(stored)), "a[0 := 7]");
-    }
+        /// Bound variables print as their binder's name: a closed formula
+        /// prints no `#i` tokens.
+        #[test]
+        fn bound_variables_print_by_name(phi in formula()) {
+            with_fixture(|fx| {
+                let mut closed = fx.formula(&phi);
+                // Each binder binds index 0; give it the type of the lowest
+                // free index, so that variable is eventually bound at its own
+                // type.
+                while let Some((_, typ)) = fx.ctx.free_vars(closed)?.into_iter().next() {
+                    closed = fx.ctx.mk_exists("x", typ, closed)?;
+                }
+                prop_assert!(hash_vars(&fx.ctx.display(closed).to_string()).is_empty());
+                Ok(())
+            })?;
+        }
 
-    #[test]
-    fn test_display_free_var() {
-        let mut ctx = Context::<TestCtx>::new();
-        let v = ctx.mk_var(2, TypFo::Int);
-        assert_eq!(format!("{}", ctx.display(v)), "#2");
+        /// Symbols print by name: a symbol's name appears exactly when the
+        /// symbol occurs. (Fixture names do not occur in any keyword.)
+        #[test]
+        fn symbols_print_by_name(phi in formula()) {
+            with_fixture(|fx| {
+                let phi = fx.formula(&phi);
+                let printed = fx.ctx.display(phi).to_string();
+                let syms = fx.ctx.symbols(phi);
+                for s in fx.ints.iter().chain(&fx.reals).chain(&fx.props) {
+                    prop_assert_eq!(printed.contains(fx.ctx.show_symbol(*s)), syms.contains(s));
+                }
+                Ok(())
+            })?;
+        }
     }
 }

@@ -1,111 +1,127 @@
-/// A de Bruijn environment -- a persistent, efficient random-access stack.
+use std::rc::Rc;
+
+/// A de Bruijn environment: a persistent random-access stack.
 ///
 /// Used to traverse quantified formulas, mapping de Bruijn indices to values.
-/// Implemented as a skew-binary random access list for O(1) push and O(log n) lookup.
-#[derive(Debug, Clone)]
+/// Implemented as a skew-binary random-access list with shared nodes, so
+/// `push` and `clone` are O(1), `get` is O(log n) and `len` is O(log n);
+/// pushing never changes an existing environment.
+#[derive(Debug)]
 pub struct Env<T> {
-    elts: Vec<Elt<T>>,
+    /// Complete binary trees in increasing order of size (the first two may
+    /// be equal), as a shared linked list.
+    trees: Option<Rc<Cons<T>>>,
 }
 
-#[derive(Debug, Clone)]
-struct Elt<T> {
+#[derive(Debug)]
+struct Cons<T> {
     size: usize,
-    tree: Node<T>,
+    tree: Rc<Node<T>>,
+    next: Option<Rc<Cons<T>>>,
 }
 
-#[derive(Debug, Clone)]
+#[derive(Debug)]
 enum Node<T> {
     Leaf(T),
-    Branch(T, Box<Node<T>>, Box<Node<T>>),
+    Branch(T, Rc<Node<T>>, Rc<Node<T>>),
 }
 
-impl<T: Clone> Env<T> {
+impl<T> Clone for Env<T> {
+    fn clone(&self) -> Self {
+        Self {
+            trees: self.trees.clone(),
+        }
+    }
+}
+
+impl<T> Default for Env<T> {
+    fn default() -> Self {
+        Self::empty()
+    }
+}
+
+impl<T> Env<T> {
     /// Create an empty environment.
     pub fn empty() -> Self {
-        Self { elts: Vec::new() }
+        Self { trees: None }
     }
 
     /// Push a value onto the front (binding de Bruijn index 0).
     pub fn push(&self, val: T) -> Self {
-        let mut new_elts = Vec::with_capacity(self.elts.len() + 1);
-
-        // Skew-binary: if the first two trees have equal size, merge them.
-        match (self.elts.first(), self.elts.get(1)) {
-            (Some(first), Some(second)) if first.size == second.size => {
-                let merged = Elt {
-                    size: 2 * first.size + 1,
-                    tree: Node::Branch(
-                        val,
-                        Box::new(first.tree.clone()),
-                        Box::new(second.tree.clone()),
-                    ),
-                };
-                new_elts.push(merged);
-                if let Some(rest) = self.elts.get(2..) {
-                    new_elts.extend_from_slice(rest);
+        // Skew-binary: if the first two trees have equal size, merge them
+        // under the new value.
+        if let Some(first) = &self.trees {
+            if let Some(second) = &first.next {
+                if first.size == second.size {
+                    let tree = Node::Branch(val, Rc::clone(&first.tree), Rc::clone(&second.tree));
+                    return Self::cons(2 * first.size + 1, tree, second.next.clone());
                 }
             }
-            _ => {
-                new_elts.push(Elt {
-                    size: 1,
-                    tree: Node::Leaf(val),
-                });
-                new_elts.extend_from_slice(&self.elts);
-            }
         }
+        Self::cons(1, Node::Leaf(val), self.trees.clone())
+    }
 
-        Self { elts: new_elts }
+    fn cons(size: usize, tree: Node<T>, next: Option<Rc<Cons<T>>>) -> Self {
+        Self {
+            trees: Some(Rc::new(Cons {
+                size,
+                tree: Rc::new(tree),
+                next,
+            })),
+        }
+    }
+
+    /// The trees, front first.
+    fn conses(&self) -> impl Iterator<Item = &Cons<T>> {
+        std::iter::successors(self.trees.as_deref(), |c| c.next.as_deref())
     }
 
     /// Look up a de Bruijn index. Returns `None` if out of bounds.
     pub fn get(&self, mut index: usize) -> Option<&T> {
-        for elt in &self.elts {
-            if index < elt.size {
-                return find_tree(&elt.tree, index, elt.size);
+        for cons in self.conses() {
+            if index < cons.size {
+                return find_tree(&cons.tree, index, cons.size);
             }
-            index -= elt.size;
+            index -= cons.size;
         }
         None
     }
 
     /// Iterate over all values in order (index 0 first).
     pub fn iter(&self) -> EnvIter<'_, T> {
-        let mut pending = Vec::new();
-        for elt in &self.elts {
-            pending.push(&elt.tree);
-        }
+        let mut pending: Vec<&Node<T>> = self.conses().map(|c| &*c.tree).collect();
+        pending.reverse();
         EnvIter { pending }
     }
 
     /// Check if the environment is empty.
     pub fn is_empty(&self) -> bool {
-        self.elts.is_empty()
+        self.trees.is_none()
     }
 
     /// Return the number of bindings.
     pub fn len(&self) -> usize {
-        self.elts.iter().map(|e| e.size).sum()
+        self.conses().map(|c| c.size).sum()
     }
 }
 
-fn find_tree<T>(node: &Node<T>, index: usize, size: usize) -> Option<&T> {
-    match node {
-        Node::Leaf(val) => {
-            if index == 0 {
-                Some(val)
-            } else {
-                None
-            }
-        }
-        Node::Branch(val, left, right) => {
-            if index == 0 {
-                Some(val)
-            } else {
-                let half = size / 2;
-                if index <= half {
-                    find_tree(left, index - 1, half)
+/// Find element `index` (in pre-order) of a complete tree of `size` nodes.
+/// Iterative; the depth is O(log size) anyway.
+fn find_tree<T>(mut node: &Node<T>, mut index: usize, mut size: usize) -> Option<&T> {
+    loop {
+        match node {
+            Node::Leaf(val) => return (index == 0).then_some(val),
+            Node::Branch(val, left, right) => {
+                if index == 0 {
+                    return Some(val);
+                }
+                size /= 2;
+                if index <= size {
+                    node = left;
+                    index -= 1;
                 } else {
-                    find_tree(right, index - half - 1, half)
+                    node = right;
+                    index -= size + 1;
                 }
             }
         }
@@ -115,7 +131,7 @@ fn find_tree<T>(node: &Node<T>, index: usize, size: usize) -> Option<&T> {
 /// Iterator over environment entries.
 #[derive(Debug)]
 pub struct EnvIter<'a, T> {
-    /// Pending tree nodes to visit (in-order traversal).
+    /// Trees still to visit in pre-order, next on top.
     pending: Vec<&'a Node<T>>,
 }
 
@@ -123,14 +139,11 @@ impl<'a, T> Iterator for EnvIter<'a, T> {
     type Item = &'a T;
 
     fn next(&mut self) -> Option<Self::Item> {
-        let node = self.pending.first().copied()?;
-        self.pending.remove(0);
-        match node {
+        match self.pending.pop()? {
             Node::Leaf(val) => Some(val),
             Node::Branch(val, left, right) => {
-                // Insert children at the front for in-order traversal
-                self.pending.insert(0, right);
-                self.pending.insert(0, left);
+                self.pending.push(right);
+                self.pending.push(left);
                 Some(val)
             }
         }
@@ -138,55 +151,34 @@ impl<'a, T> Iterator for EnvIter<'a, T> {
 }
 
 #[cfg(test)]
-mod tests {
+mod properties {
+    use proptest::prelude::*;
+
     use super::*;
 
-    #[test]
-    fn test_empty() {
-        let env = Env::<i32>::empty();
-        assert!(env.is_empty());
-        assert_eq!(env.len(), 0);
-        assert_eq!(env.get(0), None);
-    }
-
-    #[test]
-    fn test_push_and_get() {
-        let env = Env::empty().push(10).push(20).push(30);
-        assert_eq!(env.get(0), Some(&30));
-        assert_eq!(env.get(1), Some(&20));
-        assert_eq!(env.get(2), Some(&10));
-        assert_eq!(env.get(3), None);
-        assert_eq!(env.len(), 3);
-    }
-
-    #[test]
-    fn test_many_elements() {
-        let mut env = Env::empty();
-        for i in 0..100 {
-            env = env.push(i);
+    proptest! {
+        /// `Env` behaves like a stack (a `Vec` read from the top), and pushing
+        /// never changes an existing environment.
+        #[test]
+        fn env_is_a_persistent_stack(values in prop::collection::vec(any::<i32>(), 0..64)) {
+            let mut env = Env::empty();
+            let mut snapshots = vec![(env.clone(), Vec::new())];
+            let mut model: Vec<i32> = Vec::new();
+            for v in &values {
+                env = env.push(*v);
+                model.push(*v);
+                snapshots.push((env.clone(), model.clone()));
+            }
+            for (env, model) in &snapshots {
+                prop_assert_eq!(env.len(), model.len());
+                prop_assert_eq!(env.is_empty(), model.is_empty());
+                for i in 0..=model.len() {
+                    let expected = model.len().checked_sub(i + 1).and_then(|j| model.get(j));
+                    prop_assert_eq!(env.get(i), expected);
+                }
+                let top_down: Vec<i32> = model.iter().rev().copied().collect();
+                prop_assert_eq!(env.iter().copied().collect::<Vec<_>>(), top_down);
+            }
         }
-        for i in 0..100 {
-            assert_eq!(env.get(i), Some(&(99 - i)));
-        }
-        assert_eq!(env.len(), 100);
-    }
-
-    #[test]
-    fn test_iter() {
-        let env = Env::empty().push(10).push(20).push(30);
-        let vals: Vec<_> = env.iter().copied().collect();
-        assert_eq!(vals, vec![30, 20, 10]);
-    }
-
-    #[test]
-    fn test_persistence() {
-        let env1 = Env::empty().push(1).push(2);
-        let env2 = env1.push(3);
-        // env1 is unaffected
-        assert_eq!(env1.get(0), Some(&2));
-        assert_eq!(env1.len(), 2);
-        // env2 has the new element
-        assert_eq!(env2.get(0), Some(&3));
-        assert_eq!(env2.len(), 3);
     }
 }

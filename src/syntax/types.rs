@@ -1,6 +1,8 @@
 use std::fmt;
 
 /// First-order types (used in quantifiers, variables, function arguments).
+///
+/// `Arr` is the type of arrays from `Int` to `Int`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub enum TypFo {
     Int,
@@ -28,7 +30,8 @@ pub enum TypTerm {
     Arr,
 }
 
-/// Full type (includes function types).
+/// Full type (includes function types). `Arr` is the type of arrays from
+/// `Int` to `Int`.
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub enum Typ {
     Int,

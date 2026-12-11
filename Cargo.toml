@@ -1,10 +1,10 @@
 [package]
 name = "automated-reasoning-toolkit"
-description = "A SDK for (symbolic) automated reasoning techniques and a common interface to several solver backends"
+description = "An SDK for (symbolic) automated reasoning techniques and a common interface to several solver backends"
 version = "0.1.0"
 keywords = ["automated", "symbolic", "reasoning", "logic"]
 homepage = "https://github.com/chaluli/automated-reasoning-toolkit"
-categories = ["security", "data-structures", "parsing", "mathematics"]
+categories = ["data-structures", "mathematics"]
 
 rust-version = "1.90"
 license = "Apache-2.0"
@@ -16,23 +16,16 @@ default = ["num-backend"]
 num-backend = ["dep:num-bigint", "dep:num-rational", "dep:num-traits", "dep:num-integer"]
 gmp = ["dep:rug"]
 
-# docs.rs builds with --all-features by default, which would trip the
-# mutually-exclusive feature guard in src/num/mod.rs. Override that and
-# document only the default num-backend; the gmp backend exposes the
-# same public API.
-[package.metadata.docs.rs]
-all-features = false
-features = []
-
 [dependencies]
 num-bigint = { version = "0.4", optional = true }
 num-rational = { version = "0.4", optional = true }
 num-traits = { version = "0.2", optional = true }
 num-integer = { version = "0.1", optional = true }
-rug = { version = "1.26", optional = true }
+rug = { version = "1.26", optional = true, default-features = false, features = ["integer", "rational", "std"] }
 hashbrown = "0.15"
 
 [dev-dependencies]
+proptest = "1.12"
 
 # Enable global integer overflow detection for the release profile
 [profile.release]
@@ -44,10 +37,9 @@ debug = "line-tables-only"  # this adds more debug symbols/info to the binary th
 
 [lints.rust]
 unsafe_code = "forbid"
-unexpected_cfgs = { level = 'deny', check-cfg = ['cfg(kani)', 'cfg(fuzzing)'] }
+unexpected_cfgs = "deny"
 missing_debug_implementations = "deny"
 rust-2018-idioms = "deny"
-unused_assignments = "allow"
 
 [lints.clippy]
 # Enabling some pedantic lints incrementally

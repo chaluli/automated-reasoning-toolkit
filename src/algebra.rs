@@ -3,13 +3,18 @@
 use crate::num::{QQ, ZZ};
 
 /// A set with an associative binary operation `mul`.
+///
+/// Implementations must satisfy associativity; nothing checks it.
 pub trait Semigroup: Clone {
     fn mul(a: &Self, b: &Self) -> Self;
 }
 
 /// A commutative group: associative, commutative `add` with identity `zero`
 /// and inverse `negate`.
-pub(crate) trait AbelianGroup: Clone + PartialEq {
+///
+/// Implementations must satisfy these laws; nothing checks them. `is_zero`
+/// must agree with `== zero()` (override it only for efficiency).
+pub trait AbelianGroup: Clone + PartialEq {
     fn zero() -> Self;
     fn add(a: &Self, b: &Self) -> Self;
     fn negate(a: &Self) -> Self;
@@ -17,16 +22,20 @@ pub(crate) trait AbelianGroup: Clone + PartialEq {
     fn sub(a: &Self, b: &Self) -> Self {
         Self::add(a, &Self::negate(b))
     }
-    fn equal(a: &Self, b: &Self) -> bool {
-        a == b
-    }
     fn is_zero(a: &Self) -> bool {
-        Self::equal(a, &Self::zero())
+        *a == Self::zero()
     }
 }
 
-/// A (unital) ring. Self-contained: every Ring is automatically a
-/// [`Semigroup`] (under `mul`) via the blanket impl below.
+/// A commutative unital ring: `add` and `mul` are associative and
+/// commutative with identities `zero` and `one`, `negate` gives additive
+/// inverses, and `mul` distributes over `add`. Self-contained: every Ring is
+/// automatically an [`AbelianGroup`] (under `add`) and a [`Semigroup`]
+/// (under `mul`) via the blanket impls below.
+///
+/// Implementations must satisfy these laws; nothing checks them (linear
+/// algebra, for example, relies on commutativity). `is_zero` must agree with
+/// `== zero()` (override it only for efficiency).
 pub trait Ring: Clone + PartialEq {
     fn zero() -> Self;
     fn one() -> Self;
@@ -37,11 +46,8 @@ pub trait Ring: Clone + PartialEq {
     fn sub(a: &Self, b: &Self) -> Self {
         Self::add(a, &Self::negate(b))
     }
-    fn equal(a: &Self, b: &Self) -> bool {
-        a == b
-    }
     fn is_zero(a: &Self) -> bool {
-        Self::equal(a, &Self::zero())
+        *a == Self::zero()
     }
 }
 
@@ -70,14 +76,17 @@ impl<R: Ring> AbelianGroup for R {
 }
 
 /// A semilattice: an associative, commutative, idempotent `join`.
+///
+/// Implementations must satisfy these laws; nothing checks them.
 pub trait Semilattice: Clone + PartialEq {
     fn join(a: &Self, b: &Self) -> Self;
-    fn equal(a: &Self, b: &Self) -> bool {
-        a == b
-    }
 }
 
-/// A lattice: a semilattice with a dual `meet` operation.
+/// A lattice: a semilattice with a dual `meet` operation, which is also
+/// associative, commutative and idempotent, and satisfies the absorption
+/// laws `join(a, meet(a, b)) = a` and `meet(a, join(a, b)) = a`.
+///
+/// Implementations must satisfy these laws; nothing checks them.
 pub trait Lattice: Semilattice {
     fn meet(a: &Self, b: &Self) -> Self;
 }
@@ -94,16 +103,19 @@ impl Ring for ZZ {
         Self::one()
     }
     fn add(a: &Self, b: &Self) -> Self {
-        a.add(b)
+        a + b
     }
     fn mul(a: &Self, b: &Self) -> Self {
-        a.mul(b)
+        a * b
     }
     fn negate(a: &Self) -> Self {
-        a.negate()
+        -a
     }
     fn sub(a: &Self, b: &Self) -> Self {
-        a.sub(b)
+        a - b
+    }
+    fn is_zero(a: &Self) -> bool {
+        a.is_zero()
     }
 }
 
@@ -115,42 +127,73 @@ impl Ring for QQ {
         Self::one()
     }
     fn add(a: &Self, b: &Self) -> Self {
-        a.add(b)
+        a + b
     }
     fn mul(a: &Self, b: &Self) -> Self {
-        a.mul(b)
+        a * b
     }
     fn negate(a: &Self) -> Self {
-        a.negate()
+        -a
     }
     fn sub(a: &Self, b: &Self) -> Self {
-        a.sub(b)
+        a - b
+    }
+    fn is_zero(a: &Self) -> bool {
+        a.is_zero()
     }
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
+pub(crate) mod laws {
+    //! Reusable algebraic-law checks, usable from any module's proptests.
 
-    fn ring_axioms<R: Ring + std::fmt::Debug>(a: &R, b: &R, c: &R) {
-        let zero = R::zero();
-        let one = R::one();
-        assert!(R::equal(&R::add(a, &zero), a));
-        assert!(R::equal(&R::mul(a, &one), a));
-        assert!(R::equal(
-            &R::add(&R::add(a, b), c),
-            &R::add(a, &R::add(b, c))
-        ));
-        assert!(R::is_zero(&R::add(a, &R::negate(a))));
+    use proptest::prelude::*;
+
+    use super::{AbelianGroup, Ring};
+    use crate::num::testing::{qq, zz};
+    use crate::num::{QQ, ZZ};
+
+    /// Abelian group laws for `add`, `zero`, `negate`, `sub`.
+    pub(crate) fn abelian_group<G: AbelianGroup + std::fmt::Debug>(
+        a: &G,
+        b: &G,
+        c: &G,
+    ) -> Result<(), TestCaseError> {
+        prop_assert_eq!(G::add(&G::add(a, b), c), G::add(a, &G::add(b, c)));
+        prop_assert_eq!(G::add(a, b), G::add(b, a));
+        prop_assert_eq!(G::add(a, &G::zero()), a.clone());
+        prop_assert!(G::is_zero(&G::add(a, &G::negate(a))));
+        prop_assert_eq!(G::sub(a, b), G::add(a, &G::negate(b)));
+        prop_assert_eq!(G::is_zero(a), *a == G::zero());
+        Ok(())
     }
 
-    #[test]
-    fn zz_ring_axioms() {
-        ring_axioms(&ZZ::of_i64(2), &ZZ::of_i64(3), &ZZ::of_i64(5));
+    /// Commutative unital ring laws.
+    pub(crate) fn commutative_ring<R: Ring + std::fmt::Debug>(
+        a: &R,
+        b: &R,
+        c: &R,
+    ) -> Result<(), TestCaseError> {
+        abelian_group(a, b, c)?;
+        prop_assert_eq!(R::mul(&R::mul(a, b), c), R::mul(a, &R::mul(b, c)));
+        prop_assert_eq!(R::mul(a, b), R::mul(b, a));
+        prop_assert_eq!(R::mul(a, &R::one()), a.clone());
+        prop_assert_eq!(
+            R::mul(a, &R::add(b, c)),
+            R::add(&R::mul(a, b), &R::mul(a, c))
+        );
+        Ok(())
     }
 
-    #[test]
-    fn qq_ring_axioms() {
-        ring_axioms(&QQ::of_frac(1, 2), &QQ::of_frac(3, 4), &QQ::of_frac(-5, 6));
+    proptest! {
+        #[test]
+        fn zz_is_a_commutative_ring(a in zz(), b in zz(), c in zz()) {
+            commutative_ring::<ZZ>(&a, &b, &c)?;
+        }
+
+        #[test]
+        fn qq_is_a_commutative_ring(a in qq(), b in qq(), c in qq()) {
+            commutative_ring::<QQ>(&a, &b, &c)?;
+        }
     }
 }
