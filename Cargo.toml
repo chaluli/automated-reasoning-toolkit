@@ -21,6 +21,9 @@ z3 = ["dep:z3"]
 # The cvc5 SMT solver, linked statically from a prebuilt release: run
 # scripts/fetch-cvc5.sh first.
 cvc5 = ["dep:cvc5"]
+# cvc5 with its SMT-LIB parser linked as well. Nothing in the crate uses
+# it: it is for the tests in which cvc5 reads this crate's printed scripts.
+cvc5-parser = ["cvc5", "cvc5/parser"]
 
 [dependencies]
 num-bigint = { version = "0.4", optional = true }

@@ -15,7 +15,10 @@ use crate::syntax::{
 
 /// The subexpressions of `expr`, each with the type of the binder `expr`
 /// puts it under, if any (the body of a quantifier).
-fn children<'id>(ctx: &Context<'id>, expr: Expr<'id>) -> Vec<(Expr<'id>, Option<TypFo>)> {
+pub(super) fn children<'id>(
+    ctx: &Context<'id>,
+    expr: Expr<'id>,
+) -> Vec<(Expr<'id>, Option<TypFo>)> {
     let at = |es: Vec<Expr<'id>>| es.into_iter().map(|e| (e, None)).collect();
     match expr {
         Expr::Formula(f) => match ctx.view_formula(f) {

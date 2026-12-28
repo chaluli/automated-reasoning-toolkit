@@ -11,6 +11,9 @@
 //! Backends are behind cargo features: `z3` (`z3::Z3Solver`) and `cvc5`
 //! (`cvc5::Cvc5Solver`).
 //!
+//! SMT-LIB text is read by [`parser`] and written by [`printer`], as
+//! [`Script`]s of [`Command`]s or as single terms.
+//!
 //! # Semantics
 //!
 //! Formulas are interpreted as in SMT-LIB. Division by zero is total but
@@ -22,6 +25,9 @@
 mod backend;
 mod decode;
 mod encode;
+pub mod parser;
+pub mod printer;
+mod script;
 pub mod simplify;
 mod solver;
 
@@ -36,6 +42,7 @@ mod tests;
 use std::fmt;
 
 pub use backend::{ArrayView, Backend, Op, View};
+pub use script::{Command, Script};
 pub use solver::SmtSolver;
 
 use crate::interpretation::{Interpretation, ValueError};
