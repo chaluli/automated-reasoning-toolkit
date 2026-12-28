@@ -335,10 +335,8 @@ pub fn mbp_virtual_term<'id>(
         match op {
             ArithCmp::Eq => return Ok(VirtualTerm::Term(bound)),
             ArithCmp::Leq if bound_val == x_val => return Ok(VirtualTerm::Term(bound)),
-            _ if a.is_negative() => {
-                if lower.as_ref().is_none_or(|(_, best)| bound_val > *best) {
-                    lower = Some((bound, bound_val));
-                }
+            _ if a.is_negative() && lower.as_ref().is_none_or(|(_, best)| bound_val > *best) => {
+                lower = Some((bound, bound_val));
             }
             _ => {}
         }

@@ -13,3 +13,17 @@ A Rust SDK for (symbolic) automated reasoning techniques and a common interface 
 
 For example, `cargo test --features "z3 cvc5"` tests both solvers, including
 checks that they agree.
+
+## Continuous integration
+
+Every pull request runs `cargo fmt`, clippy and the tests on each feature
+set (on Linux, and on macOS with the default and all features), rustdoc,
+a check of the minimum Rust version, `cargo deny`, and a coverage report
+(in the run's summary). Each night, the property tests run with 1024 cases
+and a new seed, and the dependencies are checked against security
+advisories; a failure opens an issue.
+
+Dependencies are permissively licensed, except behind opt-in features:
+`gmp` uses the LGPL crates `rug` and `gmp-mpfr-sys`, and `cvc5` links the
+LGPL GMP library that the prebuilt cvc5 bundles. CI checks that the other
+features bring in nothing copyleft.

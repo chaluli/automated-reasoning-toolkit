@@ -1,0 +1,176 @@
+# Checks run on every pull request and on pushes to main.
+name: CI
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions: read-all
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  CARGO_TERM_COLOR: always
+  RUSTFLAGS: -D warnings
+  RUSTDOCFLAGS: -D warnings
+
+jobs:
+  fmt:
+    name: Format
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - run: rustup update stable --no-self-update && rustup default stable && rustup component add rustfmt
+      - run: cargo fmt --all --check
+
+  # Each feature set compiles different code (`cfg`), so each is linted.
+  clippy:
+    name: Clippy (${{ matrix.name }})
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { name: default, flags: "", cvc5: "false" }
+          - { name: gmp, flags: "--features gmp", cvc5: "false" }
+          - { name: z3, flags: "--features z3", cvc5: "false" }
+          - { name: cvc5, flags: "--features cvc5", cvc5: "true" }
+          - { name: cvc5-parser, flags: "--features cvc5-parser", cvc5: "true" }
+          - { name: all features, flags: "--all-features", cvc5: "true" }
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: ./.github/actions/setup
+        with:
+          components: clippy
+          cvc5: ${{ matrix.cvc5 }}
+          cache-key: clippy-${{ matrix.name }}
+      - run: cargo clippy ${{ matrix.flags }} --all-targets -- -D warnings
+
+  docs:
+    name: Docs
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: ./.github/actions/setup
+        with:
+          cvc5: "true"
+          cache-key: docs
+      - run: cargo doc --no-deps
+      - run: cargo doc --no-deps --all-features
+
+  test:
+    name: Test (${{ matrix.os }}, ${{ matrix.name }})
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 60
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest]
+        name: [default, gmp, z3, cvc5, all features]
+        include:
+          - { name: default, flags: "", cvc5: "false" }
+          - { name: gmp, flags: "--features gmp", cvc5: "false" }
+          - { name: z3, flags: "--features z3", cvc5: "false" }
+          - { name: cvc5, flags: "--features cvc5", cvc5: "true" }
+          - { name: all features, flags: "--all-features", cvc5: "true" }
+          # macOS (Apple silicon), where development happens, with the
+          # default features and with everything.
+          - { os: macos-latest, name: default, flags: "", cvc5: "false" }
+          - { os: macos-latest, name: all features, flags: "--all-features", cvc5: "true" }
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: ./.github/actions/setup
+        with:
+          cvc5: ${{ matrix.cvc5 }}
+          cache-key: test-${{ matrix.name }}
+      - run: cargo test ${{ matrix.flags }}
+
+  msrv:
+    name: Minimum Rust version
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    env:
+      # Lints newer than the minimum version are unknown to it.
+      RUSTFLAGS: ""
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: ./.github/actions/setup
+        with:
+          cvc5: "true"
+          cache-key: msrv
+      - uses: taiki-e/install-action@b36b4e6350e00acc48a8ae693c5e5a637a0b4786 # v2.91.11
+        with:
+          tool: cargo-hack
+      - run: cargo hack check --rust-version --all-targets --all-features
+
+  # Licenses (see deny.toml), advisories, bans and sources, over the
+  # dependencies of every feature.
+  deny:
+    name: cargo deny
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: EmbarkStudios/cargo-deny-action@bb119f768ea239e765aeaef5769558d4f21213aa # v2.1.5
+        with:
+          command: check
+
+  # Copyleft code is only ever opted into: `gmp` brings in LGPL crates (rug,
+  # gmp-mpfr-sys), and `cvc5` links the LGPL GMP that the prebuilt cvc5
+  # bundles (a C library, which cargo cannot see). Without those features,
+  # nothing copyleft is linked.
+  copyleft:
+    name: No copyleft without opting in
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - run: rustup update stable --no-self-update && rustup default stable
+      - run: |
+          status=0
+          for features in "" "z3"; do
+            found=$(cargo tree --locked --edges normal --prefix none --format '{p} {l}' --features "$features" | grep -E 'GPL' || true)
+            if [ -n "$found" ]; then
+              echo "::error::Copyleft dependencies with features '$features':"
+              echo "$found" | sort -u
+              status=1
+            fi
+          done
+          exit $status
+
+  coverage:
+    name: Coverage
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    env:
+      RUSTFLAGS: ""
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: ./.github/actions/setup
+        with:
+          components: llvm-tools-preview
+          cvc5: "true"
+          cache-key: coverage
+      - uses: taiki-e/install-action@b36b4e6350e00acc48a8ae693c5e5a637a0b4786 # v2.91.11
+        with:
+          tool: cargo-llvm-cov
+      - run: cargo llvm-cov --all-features --lcov --output-path lcov.info
+      - name: Summarize
+        run: |
+          {
+            echo '## Coverage (all features)'
+            echo '```'
+            cargo llvm-cov report --summary-only
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: lcov
+          path: lcov.info
