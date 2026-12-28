@@ -1,0 +1,8 @@
+# Seeds for failure cases proptest has generated in the past. It is
+# automatically read and these particular cases re-run before any
+# novel cases are generated.
+#
+# It is recommended to check this file in to source control so that
+# everyone who runs the test benefits from these saved cases.
+cc 43809697ed614427ae4ec107b42d27239ef5b8511e33886c53e6a3e760e06969 # shrinks to phi = Or([Exists(Real, Prop(0))])
+cc 526d9f73a9d3cb556cd6f6b84cd1f2dbb52e498712dea5234f047e39144d8a2b # shrinks to phi = Or([Exists(Real, Prop(0))])
