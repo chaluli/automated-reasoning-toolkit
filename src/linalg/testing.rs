@@ -10,13 +10,13 @@ use crate::num::testing::{qq, small_qq};
 use crate::num::QQ;
 
 /// Dimensions in `range`.
-pub(crate) fn dim(range: Range<i32>) -> impl Strategy<Value = Dim> {
+pub(crate) fn dim(range: Range<i64>) -> impl Strategy<Value = Dim> {
     range.prop_map(Dim)
 }
 
 /// Sparse vectors with support in `dims`. Generated entries may be zero.
 pub(crate) fn vector_in(
-    dims: Range<i32>,
+    dims: Range<i64>,
     coeff: impl Strategy<Value = QQ>,
 ) -> impl Strategy<Value = QQVector> {
     prop::collection::vec((dim(dims), coeff), 0..6).prop_map(|es| es.into_iter().collect())
@@ -30,8 +30,8 @@ pub(crate) fn vector() -> impl Strategy<Value = QQVector> {
 
 /// Sparse matrices with rows in `rows` and columns in `cols`.
 pub(crate) fn matrix_in(
-    rows: Range<i32>,
-    cols: Range<i32>,
+    rows: Range<i64>,
+    cols: Range<i64>,
     coeff: impl Strategy<Value = QQ>,
 ) -> impl Strategy<Value = QQMatrix> {
     prop::collection::vec((dim(rows), dim(cols), coeff), 0..12).prop_map(|es| {

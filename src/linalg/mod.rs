@@ -31,30 +31,30 @@ use crate::num::{QQ, ZZ};
 /// A dimension: the index of a vector coordinate, or of a matrix row or
 /// column. Dimensions may be negative.
 #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Default)]
-pub struct Dim(pub i32);
+pub struct Dim(pub i64);
 
 impl Dim {
     /// The dimension for position `i` of a sequence (a row number, a basis
     /// index, ...).
     ///
-    /// Panics if `i > i32::MAX`; public callers document this.
+    /// Assumes `i < 2^63`, which holds for any position a computation can
+    /// reach: counting to 2^63 takes centuries.
     pub(crate) fn of_index(i: usize) -> Self {
-        #[expect(clippy::expect_used, reason = "documented panic")]
-        Self(i32::try_from(i).expect("Dim: sequence longer than 2^31 elements"))
+        #[expect(
+            clippy::expect_used,
+            reason = "no sequence has 2^63 elements: producing them takes centuries"
+        )]
+        Self(i64::try_from(i).expect("Dim: sequence longer than 2^63 elements"))
     }
 
     /// `2d` (if `!odd`) or `2d + 1` (if `odd`): where `d` goes when two
-    /// families of dimensions are interlaced.
-    ///
-    /// Panics unless `-2^30 <= d < 2^30`; public callers document this.
-    pub(crate) fn interlaced(self, odd: bool) -> Self {
-        #[expect(clippy::expect_used, reason = "documented panic")]
-        let d = self
-            .0
+    /// families of dimensions are interlaced. `None` unless
+    /// `-2^62 <= d < 2^62`.
+    pub(crate) fn interlaced(self, odd: bool) -> Option<Self> {
+        self.0
             .checked_mul(2)
-            .and_then(|x| x.checked_add(i32::from(odd)))
-            .expect("Dim: interlaced dimension outside i32");
-        Self(d)
+            .and_then(|x| x.checked_add(i64::from(odd)))
+            .map(Self)
     }
 
     /// A dimension not in `used`: the one after the largest if there is
@@ -76,14 +76,14 @@ impl Dim {
             .map(|(a, _)| Self(a.0 + 1));
         #[expect(
             clippy::expect_used,
-            reason = "a set of all 2^32 dimensions does not fit in memory"
+            reason = "a set of all 2^64 dimensions does not fit in memory"
         )]
         gap.expect("Dim: every dimension is used")
     }
 }
 
-impl From<i32> for Dim {
-    fn from(d: i32) -> Self {
+impl From<i64> for Dim {
+    fn from(d: i64) -> Self {
         Self(d)
     }
 }

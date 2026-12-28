@@ -40,6 +40,7 @@ impl<R: Ring> Matrix<R> {
         }
     }
 
+    /// Is every entry zero (no row is stored)?
     pub fn is_zero(&self) -> bool {
         self.rows.is_empty()
     }
@@ -104,10 +105,13 @@ impl<R: Ring> Matrix<R> {
             .collect()
     }
 
+    /// The number of nonzero rows.
     pub fn nb_rows(&self) -> usize {
         self.rows.len()
     }
 
+    /// The number of columns with a nonzero entry (the size of
+    /// [`Matrix::column_set`]).
     pub fn nb_columns(&self) -> usize {
         self.column_set().len()
     }
@@ -222,10 +226,6 @@ impl<R: Ring> Matrix<R> {
     }
 
     /// Build a matrix from a dense row-major representation.
-    ///
-    /// # Panics
-    ///
-    /// Panics if there are more than 2^31 rows or columns.
     pub fn of_dense(rows: &[Vec<R>]) -> Self {
         Self::of_rows(rows.iter().map(|row| {
             row.iter()
@@ -237,10 +237,6 @@ impl<R: Ring> Matrix<R> {
 
     /// Materialise this sparse matrix as a dense `rows`-by-`cols` array.
     /// Entries outside the stored support are filled with zero.
-    ///
-    /// # Panics
-    ///
-    /// Panics if `rows` or `cols` exceeds 2^31.
     pub fn dense_of(&self, rows: usize, cols: usize) -> Vec<Vec<R>> {
         (0..rows)
             .map(|i| {
@@ -252,10 +248,6 @@ impl<R: Ring> Matrix<R> {
     }
 
     /// Build a matrix whose `i`-th row is the `i`-th element of `rows`.
-    ///
-    /// # Panics
-    ///
-    /// Panics if `rows` yields more than 2^31 items.
     pub fn of_rows<I: IntoIterator<Item = Vector<R>>>(rows: I) -> Self {
         let mut m = Self::zero();
         for (i, v) in rows.into_iter().enumerate() {
@@ -287,16 +279,15 @@ impl<R: Ring> Matrix<R> {
     /// Combine two matrices column-wise: `self`'s column `j` becomes column
     /// `2j` and `other`'s column `j` becomes column `2j + 1`.
     ///
-    /// # Panics
-    ///
-    /// Panics if a column `j` of either matrix is outside `-2^30 <= j < 2^30`.
-    pub fn interlace_columns(&self, other: &Self) -> Self {
+    /// Returns `None` if a column `j` of either matrix is outside
+    /// `-2^62 <= j < 2^62`, so that `2j + 1` would not fit in a [`Dim`].
+    pub fn interlace_columns(&self, other: &Self) -> Option<Self> {
         let row_keys: BTreeSet<Dim> = self.rows.keys().chain(other.rows.keys()).copied().collect();
         let mut m = Self::zero();
         for i in row_keys {
-            m.add_row(i, self.row(i).interlace(&other.row(i)));
+            m.add_row(i, self.row(i).interlace(&other.row(i))?);
         }
-        m
+        Some(m)
     }
 }
 
@@ -614,6 +605,8 @@ mod properties {
         #[test]
         fn matrix_interlace_columns(a in matrix(), b in matrix()) {
             let m = a.interlace_columns(&b);
+            prop_assert!(m.is_some());
+            let m = m.unwrap_or_default();
             for i in mwindow() {
                 for j in -2..4 {
                     prop_assert_eq!(m.entry(i, Dim(2 * j)), a.entry(i, Dim(j)));

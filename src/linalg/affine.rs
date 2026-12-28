@@ -30,11 +30,7 @@ pub const CONST_DIM: Dim = Dim(-1);
 /// Map a symbol to its dimension index. Always returns a non-negative
 /// dimension distinct from [`CONST_DIM`].
 pub fn dim_of_sym(sym: Symbol<'_>) -> Dim {
-    #[expect(
-        clippy::expect_used,
-        reason = "`Context::mk_symbol` keeps symbol indices below 2^31"
-    )]
-    Dim(i32::try_from(sym.index()).expect("symbol index below 2^31"))
+    Dim(i64::from(sym.index()))
 }
 
 /// Inverse of [`dim_of_sym`]: the symbol of `ctx` whose dimension is `dim`,
@@ -502,7 +498,7 @@ mod properties {
 
         #[test]
         fn evaluate_affine_and_term_of_vec(v in vector_in(-1..5, qq())) {
-            let interp = |d: Dim| QQ::of_i64(i64::from(d.0) * 3 + 1);
+            let interp = |d: Dim| QQ::of_i64(d.0 * 3 + 1);
             let expected = v.iter().fold(QQ::zero(), |acc, (d, c)| {
                 let x = if d == CONST_DIM { QQ::one() } else { interp(d) };
                 acc + c * &x
@@ -510,7 +506,7 @@ mod properties {
             prop_assert_eq!(evaluate_affine(interp, &v), expected);
 
             with_fixture(|fx| {
-                let t = term_of_vec(&mut fx.ctx, |ctx, d| ctx.mk_int(i64::from(d.0) * 3 + 1), &v);
+                let t = term_of_vec(&mut fx.ctx, |ctx, d| ctx.mk_int(d.0 * 3 + 1), &v);
                 let m = fx.model(&crate::syntax::testing::ModelR {
                     ints: vec![], reals: vec![], props: vec![], free: vec![],
                 });

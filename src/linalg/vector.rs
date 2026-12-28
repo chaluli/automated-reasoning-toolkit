@@ -138,7 +138,12 @@ impl<R: Ring> Vector<R> {
         (v, self)
     }
 
-    /// Remove the smallest-dim entry. Returns `Err(self)` if `self` is zero.
+    /// Remove the smallest-dim entry, returning it and the rest of the
+    /// vector.
+    ///
+    /// # Errors
+    ///
+    /// Returns `Err(self)` if `self` is zero.
     pub fn pop_min(mut self) -> Result<((Dim, R), Self), Self> {
         match self.entries.pop_first() {
             Some(pair) => Ok((pair, self)),
@@ -186,16 +191,18 @@ impl<R: Ring> Vector<R> {
     /// Combine `self` and `other` into a single vector with `self`'s entry at
     /// `d` moved to `2d` and `other`'s entry at `d` moved to `2d + 1`.
     ///
-    /// # Panics
-    ///
-    /// Panics if a dimension `d` of either vector is outside
-    /// `-2^30 <= d < 2^30` (so that `2d + 1` would not fit in an `i32`).
-    pub fn interlace(&self, other: &Self) -> Self {
-        let even = self.iter().map(|(d, v)| (d.interlaced(false), v.clone()));
-        let odd = other.iter().map(|(d, v)| (d.interlaced(true), v.clone()));
-        Self {
-            entries: even.chain(odd).collect(),
-        }
+    /// Returns `None` if a dimension `d` of either vector is outside
+    /// `-2^62 <= d < 2^62`, so that `2d + 1` would not fit in a [`Dim`].
+    pub fn interlace(&self, other: &Self) -> Option<Self> {
+        let even = self
+            .iter()
+            .map(|(d, v)| Some((d.interlaced(false)?, v.clone())));
+        let odd = other
+            .iter()
+            .map(|(d, v)| Some((d.interlaced(true)?, v.clone())));
+        Some(Self {
+            entries: even.chain(odd).collect::<Option<_>>()?,
+        })
     }
 
     /// Inverse of [`interlace`](Self::interlace).
@@ -460,14 +467,14 @@ mod properties {
 
         #[test]
         fn vector_map_and_merge_are_pointwise(u in vector(), v in vector(), k in qq()) {
-            let mapped = u.clone().map(|d, c| c * &k + QQ::of_i64(i64::from(d.0)));
+            let mapped = u.clone().map(|d, c| c * &k + QQ::of_i64(d.0));
             let merged = u.clone().merge(v.clone(), |_, a, b| &a * &b + &a);
             for e in window() {
                 // `map` only visits stored (nonzero) entries.
                 let expected = if u.coeff(e).is_zero() {
                     QQ::zero()
                 } else {
-                    u.coeff(e) * &k + QQ::of_i64(i64::from(e.0))
+                    u.coeff(e) * &k + QQ::of_i64(e.0)
                 };
                 prop_assert_eq!(mapped.coeff(e), expected);
                 prop_assert_eq!(merged.coeff(e), u.coeff(e) * v.coeff(e) + u.coeff(e));
@@ -507,11 +514,21 @@ mod properties {
         #[test]
         fn vector_interlace_round_trips(u in vector(), v in vector()) {
             let w = u.interlace(&v);
+            prop_assert!(w.is_some());
+            let w = w.unwrap_or_default();
             for d in -3..6 {
                 prop_assert_eq!(w.coeff(Dim(2 * d)), u.coeff(Dim(d)));
                 prop_assert_eq!(w.coeff(Dim(2 * d + 1)), v.coeff(Dim(d)));
             }
             prop_assert_eq!(w.deinterlace(), (u, v));
+        }
+
+        /// Interlacing fails exactly when a dimension `d` has no `2d + 1`.
+        #[test]
+        fn vector_interlace_fails_outside_range(d in any::<i64>(), odd in any::<bool>()) {
+            let u = QQVector::of_term(Dim(d), QQ::one());
+            let (a, b) = if odd { (QQVector::zero(), u) } else { (u, QQVector::zero()) };
+            prop_assert_eq!(a.interlace(&b).is_some(), (-(1_i64 << 62)..1 << 62).contains(&d));
         }
     }
 }

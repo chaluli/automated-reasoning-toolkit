@@ -32,10 +32,6 @@ impl VectorSpace {
     }
 
     /// The span of the standard basis vectors `e_0, ..., e_{n-1}`.
-    ///
-    /// # Panics
-    ///
-    /// Panics if `n` exceeds 2^31.
     pub fn standard(n: usize) -> Self {
         Self {
             basis: (0..n)
