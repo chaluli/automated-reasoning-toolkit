@@ -309,6 +309,22 @@ pub(crate) fn qf_formula() -> impl Strategy<Value = FormulaR> {
     formula_over(atom_over(qf_term().boxed()), 4, 32, false)
 }
 
+/// Formulas with every construct [`formula`] has (with quantifiers only if
+/// `quantifiers`), but linear arithmetic only (see [`term_with`]): what
+/// solvers decide without search blowing up, so tests that ask a solver to
+/// decide generated formulas do not hang. (Nonlinear arithmetic is
+/// undecidable, and a solver's step on it can take unbounded time, past
+/// any time limit.)
+#[cfg(any(feature = "z3", feature = "cvc5"))]
+pub(crate) fn lira_formula(quantifiers: bool) -> impl Strategy<Value = FormulaR> {
+    formula_over(
+        atom_over(term_with(quantifiers, true).boxed()),
+        4,
+        32,
+        quantifiers,
+    )
+}
+
 /// A value of a first-order variable in the evaluator.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) enum Val {
@@ -947,6 +963,36 @@ impl<'id> Fixture<'id> {
         };
         let at = |i: u32, _| values.get(i as usize).copied().unwrap_or(fallback);
         match super::substitute(&mut self.ctx, &at, f.into()) {
+            Ok(closed) => as_formula(closed),
+            Err(e) => panic!("ill-typed substitution: {e:?}"),
+        }
+    }
+
+    /// Replace free variable `i` of `f` by a constant `v<i>` of its type
+    /// (the same constant on every call).
+    #[cfg(any(feature = "z3", feature = "cvc5"))]
+    pub(crate) fn close(&mut self, f: Formula<'id>) -> Formula<'id> {
+        let consts: Vec<Expr<'id>> = FREE_TYPS
+            .iter()
+            .enumerate()
+            .map(|(i, typ)| {
+                let name = format!("v{i}");
+                let sym = match self.ctx.get_named_symbol(&name) {
+                    Some(sym) => sym,
+                    None => match self.ctx.register_named_symbol(&name, Typ::from(*typ)) {
+                        Ok(sym) => sym,
+                        Err(e) => panic!("fresh name: {e:?}"),
+                    },
+                };
+                self.constant(sym)
+            })
+            .collect();
+        // Generated formulas only have free variables below `FREE_TYPS.len()`.
+        let subst = |i: u32, typ| match consts.get(i as usize) {
+            Some(c) => *c,
+            None => panic!("free variable {i} of type {typ:?} out of range"),
+        };
+        match super::substitute(&mut self.ctx, &subst, f.into()) {
             Ok(closed) => as_formula(closed),
             Err(e) => panic!("ill-typed substitution: {e:?}"),
         }

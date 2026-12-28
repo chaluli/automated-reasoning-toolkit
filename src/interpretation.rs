@@ -201,7 +201,7 @@ impl std::error::Error for EvalError {}
 /// value has the default of its type: 0 for `Int` and `Real`, `false` for
 /// `Bool`, and for a function symbol the constant function with the
 /// default of its result type; an array's default is 0 at every index. Models
-/// from an SMT solver are complete, as SMT-LIB model
+/// from a [`Solver`](crate::smt::Solver) are complete, as SMT-LIB model
 /// completion asks.
 ///
 /// Evaluation is lazy in `ite` and short-circuits `&&`/`||` errors: a
