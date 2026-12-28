@@ -63,6 +63,23 @@ pub fn prenex<'id>(
     })
 }
 
+/// `formula` with quantifiers only under `&&`, `||`, `!`, quantifiers and
+/// the branches of formula `ite`s: [`prenex`]'s first stage. A formula
+/// `ite` with a quantified condition, or an atom with a quantified formula
+/// inside a term, is expanded by cases as [`prenex`] describes. The result
+/// is equivalent to `formula`.
+pub(crate) fn lift_quantifiers<'id>(ctx: &mut Context<'id>, formula: Formula<'id>) -> Formula<'id> {
+    let mut state = State {
+        ctx,
+        quantified: Quantified::default(),
+    };
+    let id = lift(&mut state, formula.id);
+    Formula {
+        id,
+        _phantom: std::marker::PhantomData,
+    }
+}
+
 /// A quantifier prefix, outermost first.
 type Prefix = Vec<(Quantifier, String, TypFo)>;
 
