@@ -83,6 +83,8 @@ pub(crate) enum TermR {
     /// The `k`-th arithmetic variable in scope (modulo how many there are):
     /// bound ones innermost first, then the free ones of [`FREE_TYPS`].
     Var(usize),
+    /// The `k`-th `Int` variable in scope; see [`TermR::Var`].
+    IntVar(usize),
     /// Sum of any number of terms, including none or one.
     Add(Vec<TermR>),
     /// Product of any number of terms, including none or one.
@@ -325,6 +327,126 @@ pub(crate) fn lira_formula(quantifiers: bool) -> impl Strategy<Value = FormulaR>
     )
 }
 
+/// Linear terms: symbols, literals and (if `vars`) variables, combined by
+/// sums, negation, scaling by a literal and division by a nonzero integer
+/// literal.
+pub(crate) fn linear_term(vars: bool) -> impl Strategy<Value = TermR> {
+    let lit = || (-3_i64..=3, 1_i64..=3).prop_map(|(n, d)| TermR::Lit(n, d));
+    let leaf = prop_oneof![
+        2 => (0..NSYMS).prop_map(TermR::IntConst),
+        2 => (0..NSYMS).prop_map(TermR::RealConst),
+        1 => lit(),
+        if vars { 3 } else { 0 } => var_choice().prop_map(TermR::Var),
+    ];
+    leaf.prop_recursive(3, 16, 4, move |inner| {
+        let divisor = prop_oneof![-3_i64..=-1, 1_i64..=3].prop_map(|k| TermR::Lit(k, 1));
+        prop_oneof![
+            prop::collection::vec(inner.clone(), 0..=4).prop_map(TermR::Add),
+            inner.clone().prop_map(|a| TermR::Neg(Box::new(a))),
+            (lit(), inner.clone()).prop_map(|(k, a)| TermR::Mul(vec![k, a])),
+            (inner, divisor).prop_map(|(a, k)| TermR::Div(Box::new(a), Box::new(k))),
+        ]
+    })
+}
+
+/// Formulas over linear atoms ([`linear_term`]); with `quantifiers`, also
+/// quantifiers, whose variables the atoms use.
+pub(crate) fn linear_formula(quantifiers: bool) -> impl Strategy<Value = FormulaR> {
+    formula_over(linear_atom(quantifiers), 4, 24, quantifiers)
+}
+
+/// A comparison of two [`linear_term`]s.
+pub(crate) fn linear_atom(vars: bool) -> impl Strategy<Value = FormulaR> {
+    (cmp(), linear_term(vars), linear_term(vars)).prop_map(|(c, a, b)| FormulaR::Cmp(c, a, b))
+}
+
+/// Linear terms mixing integers and reals ([`linear_term`]'s, over `Int`
+/// and `Real` symbols and variables), with `floor`, and `idiv` and `mod` by
+/// a nonzero literal (of the floor of a real operand) in floor or
+/// Euclidean rounding.
+pub(crate) fn mixed_term(vars: bool) -> impl Strategy<Value = TermR> {
+    let lit = || (-3_i64..=3, 1_i64..=3).prop_map(|(n, d)| TermR::Lit(n, d));
+    let leaf = prop_oneof![
+        2 => (0..NSYMS).prop_map(TermR::IntConst),
+        2 => (0..NSYMS).prop_map(TermR::RealConst),
+        1 => lit(),
+        if vars { 3 } else { 0 } => var_choice().prop_map(TermR::Var),
+    ];
+    leaf.prop_recursive(3, 16, 4, move |inner| {
+        let divisor = || prop_oneof![-3_i64..=-1, 1_i64..=3].prop_map(|k| TermR::Lit(k, 1));
+        let roundings = || prop_oneof![Just(Rounding::Floor), Just(Rounding::Euclid)];
+        prop_oneof![
+            2 => prop::collection::vec(inner.clone(), 0..=4).prop_map(TermR::Add),
+            1 => inner.clone().prop_map(|a| TermR::Neg(Box::new(a))),
+            2 => (lit(), inner.clone()).prop_map(|(k, a)| TermR::Mul(vec![k, a])),
+            1 => (inner.clone(), divisor()).prop_map(|(a, k)| TermR::Div(Box::new(a), Box::new(k))),
+            2 => inner.clone().prop_map(|a| TermR::Floor(Box::new(a))),
+            1 => (inner.clone(), divisor(), roundings())
+                .prop_map(|(a, k, r)| TermR::IDiv(Box::new(a), Box::new(k), r)),
+            1 => (inner, divisor(), roundings())
+                .prop_map(|(a, k, r)| TermR::Mod(Box::new(a), Box::new(k), r)),
+        ]
+    })
+}
+
+/// A comparison of two [`mixed_term`]s.
+pub(crate) fn mixed_atom(vars: bool) -> impl Strategy<Value = FormulaR> {
+    (cmp(), mixed_term(vars), mixed_term(vars)).prop_map(|(c, a, b)| FormulaR::Cmp(c, a, b))
+}
+
+/// Formulas over [`mixed_atom`]s; with `quantifiers`, also quantifiers,
+/// whose variables the atoms use.
+pub(crate) fn mixed_formula(quantifiers: bool) -> impl Strategy<Value = FormulaR> {
+    formula_over(mixed_atom(quantifiers), 3, 16, quantifiers)
+}
+
+/// Linear integer terms: `Int` symbols, integer literals and (if `vars`)
+/// `Int` variables, combined by sums, negation, scaling by a literal, and
+/// `floor` of division, `idiv` and `mod` by a nonzero literal, in every
+/// rounding mode (truncation, which builds an `ite`, only if `truncate`).
+pub(crate) fn presburger_term(vars: bool, truncate: bool) -> impl Strategy<Value = TermR> {
+    let leaf = prop_oneof![
+        3 => (0..NSYMS).prop_map(TermR::IntConst),
+        1 => (-3_i64..=3).prop_map(|n| TermR::Lit(n, 1)),
+        if vars { 3 } else { 0 } => var_choice().prop_map(TermR::IntVar),
+    ];
+    let roundings = if truncate {
+        rounding().boxed()
+    } else {
+        prop_oneof![Just(Rounding::Floor), Just(Rounding::Euclid)].boxed()
+    };
+    leaf.prop_recursive(3, 16, 4, move |inner| {
+        let lit = || (-3_i64..=3).prop_map(|k| TermR::Lit(k, 1));
+        let divisor = || prop_oneof![-3_i64..=-1, 1_i64..=3].prop_map(|k| TermR::Lit(k, 1));
+        let by = |inner: &BoxedStrategy<TermR>| (inner.clone(), divisor(), roundings.clone());
+        prop_oneof![
+            prop::collection::vec(inner.clone(), 0..=4).prop_map(TermR::Add),
+            inner.clone().prop_map(|a| TermR::Neg(Box::new(a))),
+            (lit(), inner.clone()).prop_map(|(k, a)| TermR::Mul(vec![k, a])),
+            (inner.clone(), divisor())
+                .prop_map(|(a, k)| TermR::Floor(Box::new(TermR::Div(Box::new(a), Box::new(k))))),
+            by(&inner).prop_map(|(a, k, r)| TermR::IDiv(Box::new(a), Box::new(k), r)),
+            by(&inner).prop_map(|(a, k, r)| TermR::Mod(Box::new(a), Box::new(k), r)),
+        ]
+    })
+}
+
+/// A comparison of two [`presburger_term`]s.
+pub(crate) fn presburger_atom(vars: bool, truncate: bool) -> impl Strategy<Value = FormulaR> {
+    (
+        cmp(),
+        presburger_term(vars, truncate),
+        presburger_term(vars, truncate),
+    )
+        .prop_map(|(c, a, b)| FormulaR::Cmp(c, a, b))
+}
+
+/// Formulas over [`presburger_atom`]s; with `quantifiers`, also quantifiers,
+/// whose `Int` variables the atoms use.
+pub(crate) fn presburger_formula(quantifiers: bool) -> impl Strategy<Value = FormulaR> {
+    formula_over(presburger_atom(quantifiers, true), 3, 16, quantifiers)
+}
+
 /// A value of a first-order variable in the evaluator.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) enum Val {
@@ -506,6 +628,10 @@ impl<'id> Fixture<'id> {
             TermR::Lit(n, d) => self.ctx.mk_real(frac(*n, *d)),
             TermR::Var(k) => {
                 let (i, typ) = self.pick_var(*k, |t| matches!(t, TypFo::Int | TypFo::Real));
+                arith(self.ctx.mk_var(i, typ))
+            }
+            TermR::IntVar(k) => {
+                let (i, typ) = self.pick_var(*k, |t| t == TypFo::Int);
                 arith(self.ctx.mk_var(i, typ))
             }
             TermR::Add(ts) => {
