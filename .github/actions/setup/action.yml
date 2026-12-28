@@ -1,0 +1,37 @@
+name: Set up Rust
+description: >-
+  Install the stable toolchain (with the given components), restore the
+  cargo cache, and fetch the prebuilt cvc5 if the job builds the `cvc5`
+  feature.
+inputs:
+  components:
+    description: Space-separated rustup components to add, such as `clippy`.
+    required: false
+    default: ""
+  cvc5:
+    description: Whether to fetch cvc5 with scripts/fetch-cvc5.sh.
+    required: false
+    default: "false"
+  cache-key:
+    description: A key that separates this job's cache from other jobs'.
+    required: false
+    default: ""
+runs:
+  using: composite
+  steps:
+    - name: Install stable Rust
+      shell: bash
+      run: |
+        rustup update stable --no-self-update
+        rustup default stable
+        if [ -n "${{ inputs.components }}" ]; then
+          rustup component add ${{ inputs.components }}
+        fi
+    - name: Cache cargo builds
+      uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+      with:
+        key: ${{ inputs.cache-key }}
+    - name: Fetch cvc5
+      if: ${{ inputs.cvc5 == 'true' }}
+      shell: bash
+      run: scripts/fetch-cvc5.sh

@@ -1,0 +1,96 @@
+# Nightly: property tests with many more cases and a new seed each night,
+# and a check of security advisories. A failure opens an issue (one per
+# kind, while an earlier one is still open).
+name: Nightly
+
+on:
+  schedule:
+    - cron: "0 6 * * *"
+  workflow_dispatch:
+
+permissions: read-all
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  proptest:
+    name: Property tests, many cases
+    runs-on: ubuntu-latest
+    timeout-minutes: 120
+    permissions:
+      contents: read
+      issues: write
+    env:
+      # Tests that set their own case count (those that call solvers) keep
+      # it; the others run 1024 cases.
+      PROPTEST_CASES: "1024"
+      PROPTEST_RNG_SEED: ${{ github.run_id }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: ./.github/actions/setup
+        with:
+          cvc5: "true"
+          cache-key: nightly
+      - run: cargo test --all-features
+      - name: Keep the failing cases
+        if: failure()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: proptest-regressions
+          path: proptest-regressions
+      - name: Open an issue
+        if: failure()
+        uses: actions/github-script@3a2844b7e9c422d3c10d287c895573f7108da1b3 # v9.0.0
+        with:
+          script: |
+            const label = 'nightly-proptest-failure';
+            const open = await github.rest.issues.listForRepo({
+              owner: context.repo.owner, repo: context.repo.repo,
+              state: 'open', labels: label, per_page: 1,
+            });
+            if (open.data.length > 0) return;
+            const run = `${context.serverUrl}/${context.repo.owner}/${context.repo.repo}/actions/runs/${context.runId}`;
+            await github.rest.issues.create({
+              owner: context.repo.owner, repo: context.repo.repo,
+              title: 'Nightly property tests failed', labels: [label],
+              body: [
+                `The nightly property tests failed: ${run}`,
+                '',
+                'Reproduce with',
+                '```',
+                `PROPTEST_CASES=1024 PROPTEST_RNG_SEED=${context.runId} cargo test --all-features`,
+                '```',
+                'The shrunk failing cases are in the run\'s `proptest-regressions` artifact.',
+              ].join('\n'),
+            });
+
+  advisories:
+    name: Security advisories
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: read
+      issues: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: EmbarkStudios/cargo-deny-action@bb119f768ea239e765aeaef5769558d4f21213aa # v2.1.5
+        with:
+          command: check advisories
+      - name: Open an issue
+        if: failure()
+        uses: actions/github-script@3a2844b7e9c422d3c10d287c895573f7108da1b3 # v9.0.0
+        with:
+          script: |
+            const label = 'advisories-check-failure';
+            const open = await github.rest.issues.listForRepo({
+              owner: context.repo.owner, repo: context.repo.repo,
+              state: 'open', labels: label, per_page: 1,
+            });
+            if (open.data.length > 0) return;
+            const run = `${context.serverUrl}/${context.repo.owner}/${context.repo.repo}/actions/runs/${context.runId}`;
+            await github.rest.issues.create({
+              owner: context.repo.owner, repo: context.repo.repo,
+              title: 'Security advisories check failed', labels: [label],
+              body: `cargo deny found advisories against a dependency: ${run}`,
+            });
