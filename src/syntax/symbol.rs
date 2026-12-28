@@ -1,3 +1,6 @@
+//! Symbols: branded handles to the entries of a context's symbol table,
+//! with ordered sets and maps over them.
+
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
 use std::marker::PhantomData;

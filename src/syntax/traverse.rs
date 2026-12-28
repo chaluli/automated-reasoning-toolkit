@@ -23,6 +23,36 @@ pub(crate) fn visit<'id>(ctx: &Context<'id>, root: ExprId, mut f: impl FnMut(Exp
     }
 }
 
+/// Memoised answers to "does this expression contain a quantifier
+/// anywhere, including inside terms?".
+#[derive(Debug, Default)]
+pub(crate) struct Quantified(HashMap<ExprId, bool>);
+
+impl Quantified {
+    /// Whether `root` contains a quantifier.
+    pub(crate) fn contains(&mut self, ctx: &Context<'_>, root: ExprId) -> bool {
+        let memo = &mut self.0;
+        let mut stack = vec![(root, false)];
+        while let Some((id, children_done)) = stack.pop() {
+            if memo.contains_key(&id) {
+                continue;
+            }
+            let node = ctx.node(id);
+            if node.is_binder() {
+                memo.insert(id, true);
+            } else if children_done {
+                let mut any = false;
+                node.for_each_child(|c| any |= memo.get(&c).copied().unwrap_or(false));
+                memo.insert(id, any);
+            } else {
+                stack.push((id, true));
+                node.for_each_child(|c| stack.push((c, false)));
+            }
+        }
+        memo.get(&root).copied().unwrap_or(false)
+    }
+}
+
 /// What [`memo_dfs`] should do with a key: it already has a value, or its
 /// value is computed by `combine` from the values of `children`, with the
 /// `plan` that `expand` chose.

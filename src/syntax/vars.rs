@@ -53,13 +53,22 @@ impl VarTyp {
 pub enum VarTypeError {
     /// Free variable `index` occurs with two different types.
     Conflict {
+        /// The variable's de Bruijn index, relative to the checked
+        /// expression.
         index: u32,
+        /// One type at which the variable occurs.
         first: TypFo,
+        /// Another, different type at which it occurs.
         second: TypFo,
     },
     /// A quantifier binds a variable of type `expected`, but its body uses
     /// that variable at type `found`.
-    Binder { expected: TypFo, found: TypFo },
+    Binder {
+        /// The type the quantifier binds.
+        expected: TypFo,
+        /// The type at which the body uses the bound variable.
+        found: TypFo,
+    },
 }
 
 impl fmt::Display for VarTypeError {

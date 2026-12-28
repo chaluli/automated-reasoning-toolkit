@@ -1,3 +1,7 @@
+//! Expression handles and views: the branded handles [`ArithTerm`],
+//! [`ArrTerm`] and [`Formula`] (and the sums [`Term`] and [`Expr`]), and the
+//! `*View` enums that [`Context`](super::Context) destructures them into.
+
 use crate::num::QQ;
 
 use super::symbol::{Brand, Symbol};
@@ -152,15 +156,20 @@ pub struct Formula<'id> {
 /// A generic term (either arithmetic or array).
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
 pub enum Term<'id> {
+    /// An arithmetic term.
     Arith(ArithTerm<'id>),
+    /// An array term.
     Arr(ArrTerm<'id>),
 }
 
 /// Any expression (term or formula).
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
 pub enum Expr<'id> {
+    /// An arithmetic term.
     ArithTerm(ArithTerm<'id>),
+    /// An array term.
     ArrTerm(ArrTerm<'id>),
+    /// A formula.
     Formula(Formula<'id>),
 }
 
@@ -173,6 +182,15 @@ impl<'id> From<ArithTerm<'id>> for Expr<'id> {
 impl<'id> From<ArrTerm<'id>> for Expr<'id> {
     fn from(t: ArrTerm<'id>) -> Self {
         Self::ArrTerm(t)
+    }
+}
+
+impl ArithTerm<'_> {
+    /// This term's index in its context, which is the same for every handle
+    /// to the same term: see [`Context::arith_term_by_index`](super::Context::arith_term_by_index).
+    #[must_use]
+    pub fn index(self) -> u32 {
+        self.id.0
     }
 }
 
@@ -243,67 +261,116 @@ impl<'id> Expr<'id> {
 /// Quantifier kind.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum Quantifier {
+    /// Existential: `exists x. p`.
     Exists,
+    /// Universal: `forall x. p`.
     Forall,
+}
+
+impl Quantifier {
+    /// The other quantifier: `!(exists x. p)` is `forall x. !p`, and vice
+    /// versa.
+    #[must_use]
+    pub fn dual(self) -> Self {
+        match self {
+            Self::Exists => Self::Forall,
+            Self::Forall => Self::Exists,
+        }
+    }
 }
 
 /// Arithmetic comparison kind.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum ArithCmp {
+    /// `a = b`.
     Eq,
+    /// `a <= b`.
     Leq,
+    /// `a < b`.
     Lt,
 }
 
 /// An atomic formula.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Atom<'id> {
+    /// The comparison `a op b` of two arithmetic terms.
     Arith(ArithCmp, ArithTerm<'id>, ArithTerm<'id>),
+    /// The equality `a = b` of two arrays.
     ArrEq(ArrTerm<'id>, ArrTerm<'id>),
 }
 
 /// A proposition (boolean variable or boolean-valued application).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Proposition<'id> {
+    /// A `Bool` de Bruijn variable.
     Var(u32),
+    /// The application of a `Bool`-valued symbol to its arguments (none for
+    /// a constant).
     App(Symbol<'id>, Vec<Expr<'id>>),
 }
 
 /// Destructured view of an arithmetic term.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum ArithTermView<'id> {
+    /// A rational literal (`Int` if it is an integer).
     Real(QQ),
+    /// The application of an arithmetic-valued symbol to its arguments (none
+    /// for a constant).
     App(Symbol<'id>, Vec<Expr<'id>>),
+    /// A de Bruijn variable and its type.
     Var(u32, TypArith),
+    /// `a + b + ...`.
     Add(Vec<ArithTerm<'id>>),
+    /// `a * b * ...`.
     Mul(Vec<ArithTerm<'id>>),
+    /// Real division `a / b`.
     Div(ArithTerm<'id>, ArithTerm<'id>),
+    /// Euclidean remainder `a mod b` (SMT-LIB's `mod`) of `Int` terms.
     Mod(ArithTerm<'id>, ArithTerm<'id>),
+    /// `floor(a)`, the greatest integer at most `a`.
     Floor(ArithTerm<'id>),
+    /// `-a`.
     Neg(ArithTerm<'id>),
+    /// `if c then a else b`.
     Ite(Formula<'id>, ArithTerm<'id>, ArithTerm<'id>),
+    /// The array read `a[i]`.
     Select(ArrTerm<'id>, ArithTerm<'id>),
 }
 
 /// Destructured view of an array term.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum ArrTermView<'id> {
+    /// The application of an array-valued symbol to its arguments (none for
+    /// a constant).
     App(Symbol<'id>, Vec<Expr<'id>>),
+    /// An `Arr` de Bruijn variable.
     Var(u32),
+    /// The array update `a[i := v]`.
     Store(ArrTerm<'id>, ArithTerm<'id>, ArithTerm<'id>),
+    /// `if c then a else b`.
     Ite(Formula<'id>, ArrTerm<'id>, ArrTerm<'id>),
 }
 
 /// Destructured view of a formula.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum FormulaView<'id> {
+    /// `true`.
     True,
+    /// `false`.
     False,
+    /// `p && q && ...`.
     And(Vec<Formula<'id>>),
+    /// `p || q || ...`.
     Or(Vec<Formula<'id>>),
+    /// `!p`.
     Not(Formula<'id>),
+    /// A quantifier, the bound variable's name (for printing) and type, and
+    /// the body, in which de Bruijn variable 0 is the bound variable.
     Quantify(Quantifier, String, TypFo, Formula<'id>),
+    /// An atomic comparison.
     Atom(Atom<'id>),
+    /// A Boolean variable or application.
     Proposition(Proposition<'id>),
+    /// `if c then p else q`.
     Ite(Formula<'id>, Formula<'id>, Formula<'id>),
 }

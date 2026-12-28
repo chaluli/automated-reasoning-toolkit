@@ -1,3 +1,7 @@
+//! The types of expressions and symbols: first-order types, the arithmetic
+//! and term sub-types, and function types, with widening conversions and the
+//! subtype relation (`Int <: Real`).
+
 use std::fmt;
 
 /// First-order types (used in quantifiers, variables, function arguments).
@@ -5,16 +9,22 @@ use std::fmt;
 /// `Arr` is the type of arrays from `Int` to `Int`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub enum TypFo {
+    /// Integers.
     Int,
+    /// Reals.
     Real,
+    /// Booleans: the type of formulas.
     Bool,
+    /// Arrays from `Int` to `Int`.
     Arr,
 }
 
 /// Arithmetic types.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub enum TypArith {
+    /// Integers.
     Int,
+    /// Reals.
     Real,
 }
 
@@ -25,8 +35,11 @@ pub struct TypArr;
 /// Term types (arithmetic or array).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub enum TypTerm {
+    /// Integers.
     Int,
+    /// Reals.
     Real,
+    /// Arrays from `Int` to `Int`.
     Arr,
 }
 
@@ -34,10 +47,16 @@ pub enum TypTerm {
 /// `Int` to `Int`.
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub enum Typ {
+    /// Integers.
     Int,
+    /// Reals.
     Real,
+    /// Booleans.
     Bool,
+    /// Arrays from `Int` to `Int`.
     Arr,
+    /// Functions from the parameter types to the result type. A symbol of
+    /// this type takes exactly as many arguments as there are parameters.
     Fun(Vec<TypFo>, TypFo),
 }
 
@@ -119,7 +138,7 @@ impl From<TypTerm> for Typ {
     }
 }
 
-/// Returns true if `sub` is a subtype of `sup` (Int <: Real).
+/// Returns true if `sub` is a subtype of `sup` (`Int <: Real`).
 pub fn is_subtype(sub: TypFo, sup: TypFo) -> bool {
     sub == sup || (sub == TypFo::Int && sup == TypFo::Real)
 }

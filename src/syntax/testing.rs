@@ -6,8 +6,7 @@
 //! stated as "transformation X preserves meaning" instead of pinning the
 //! exact syntactic output of the current implementation.
 //!
-//! Quantifiers are evaluated over finite domains ([`int_domain`],
-//! [`real_domain`], and both Booleans). This is a
+//! Quantifiers are evaluated over finite domains ([`Domains`]). This is a
 //! sound way to test meaning-preserving transformations: every rewrite we
 //! check (De Morgan, quantifier duality, substitution, ...) is valid in all
 //! structures, including one whose quantifiers range over a finite set.
@@ -21,8 +20,8 @@ use crate::num::testing::{frac, rounding};
 use crate::num::{Rounding, QQ};
 
 use super::{
-    ArithCmp, ArithTerm, ArithTermView, Atom, Context, Expr, Formula, FormulaView, Proposition,
-    Quantifier, Symbol, Typ, TypFo,
+    ArithCmp, ArithTerm, ArithTermView, ArrTerm, ArrTermView, Atom, Context, Expr, Formula,
+    FormulaView, Proposition, Quantifier, Symbol, Typ, TypFo,
 };
 
 /// Number of symbols of each sort in a fixture.
@@ -36,27 +35,37 @@ pub(crate) const FREE_TYPS: [TypFo; 3] = [TypFo::Int, TypFo::Real, TypFo::Bool];
 #[expect(clippy::cast_possible_truncation, reason = "FREE_TYPS is tiny")]
 pub(crate) const MAX_VAR: u32 = FREE_TYPS.len() as u32;
 
-/// Quantifier domain for `Int`, used by the evaluator.
-pub(crate) fn int_domain() -> std::ops::RangeInclusive<i64> {
-    -2..=2
+/// The finite domains the evaluator's quantifiers range over.
+///
+/// Any non-empty domains give a sound test of a meaning-preserving
+/// transformation, so tests may trade coverage for speed: [`Self::Small`]
+/// makes formulas with long quantifier prefixes cheap to evaluate.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Domains {
+    /// `Int` ranges over `-2..=2`; `Real` over the same points and the
+    /// halves between `-1` and `1`.
+    Full,
+    /// `Int` ranges over `{0, 1}`; `Real` over `{0, 1/2, 1}`.
+    Small,
 }
 
-/// Quantifier domain for `Real`: a superset of the `Int` domain, with
-/// non-integers between its points.
-pub(crate) fn real_domain() -> Vec<QQ> {
-    [(-2, 1), (-1, 1), (-1, 2), (0, 1), (1, 2), (1, 1), (2, 1)]
-        .into_iter()
-        .map(|(n, d)| frac(n, d))
-        .collect()
-}
-
-/// The values a variable of type `typ` ranges over in the evaluator.
-fn domain(typ: TypFo) -> Vec<Val> {
-    match typ {
-        TypFo::Int => int_domain().map(|v| Val::Num(QQ::of_i64(v))).collect(),
-        TypFo::Real => real_domain().into_iter().map(Val::Num).collect(),
-        TypFo::Bool => vec![Val::Bool(false), Val::Bool(true)],
-        TypFo::Arr => panic!("evaluator does not support array variables"),
+impl Domains {
+    /// The values a variable of type `typ` ranges over. The `Real` domain
+    /// contains the `Int` domain, with non-integers between its points.
+    pub(crate) fn values(self, typ: TypFo) -> Vec<Val> {
+        let (ints, reals): (&[i64], &[(i64, i64)]) = match self {
+            Self::Full => (
+                &[-2, -1, 0, 1, 2],
+                &[(-2, 1), (-1, 1), (-1, 2), (0, 1), (1, 2), (1, 1), (2, 1)],
+            ),
+            Self::Small => (&[0, 1], &[(0, 1), (1, 2), (1, 1)]),
+        };
+        match typ {
+            TypFo::Int => ints.iter().map(|&v| Val::Num(QQ::of_i64(v))).collect(),
+            TypFo::Real => reals.iter().map(|&(n, d)| Val::Num(frac(n, d))).collect(),
+            TypFo::Bool => vec![Val::Bool(false), Val::Bool(true)],
+            TypFo::Arr => panic!("evaluator does not support array variables"),
+        }
     }
 }
 
@@ -88,6 +97,17 @@ pub(crate) enum TermR {
     Mod(Box<TermR>, Box<TermR>, Rounding),
     Floor(Box<TermR>),
     Ite(Box<FormulaR>, Box<TermR>, Box<TermR>),
+    /// An element of an array; a real index is floored.
+    Select(Box<ArrR>, Box<TermR>),
+}
+
+/// A recipe for an array term (arrays map `Int` to `Int`).
+#[derive(Debug, Clone)]
+pub(crate) enum ArrR {
+    Const(usize),
+    /// `store(a, i, v)`; a real index or element is floored.
+    Store(Box<ArrR>, Box<TermR>, Box<TermR>),
+    Ite(Box<FormulaR>, Box<ArrR>, Box<ArrR>),
 }
 
 /// A recipe for a formula.
@@ -105,6 +125,7 @@ pub(crate) enum FormulaR {
     Exists(TypFo, Box<FormulaR>),
     Forall(TypFo, Box<FormulaR>),
     Ite(Box<FormulaR>, Box<FormulaR>, Box<FormulaR>),
+    ArrEq(ArrR, ArrR),
 }
 
 /// A quantifier's variable type.
@@ -136,7 +157,18 @@ fn formula_over(
     atom: impl Strategy<Value = FormulaR> + 'static,
     depth: u32,
     size: u32,
+    quantifiers: bool,
 ) -> impl Strategy<Value = FormulaR> {
+    // Without quantifiers, the quantifier arms generate negations instead.
+    let quantify = move |q: fn(TypFo, Box<FormulaR>) -> FormulaR| {
+        move |(t, f): (TypFo, FormulaR)| {
+            if quantifiers {
+                q(t, Box::new(f))
+            } else {
+                FormulaR::Not(Box::new(f))
+            }
+        }
+    };
     let leaf = prop_oneof![
         1 => Just(FormulaR::True),
         1 => Just(FormulaR::False),
@@ -144,13 +176,13 @@ fn formula_over(
         1 => var_choice().prop_map(FormulaR::Var),
         4 => atom,
     ];
-    leaf.prop_recursive(depth, size, 3, |inner| {
+    leaf.prop_recursive(depth, size, 3, move |inner| {
         prop_oneof![
             inner.clone().prop_map(|f| FormulaR::Not(Box::new(f))),
             prop::collection::vec(inner.clone(), arity()).prop_map(FormulaR::And),
             prop::collection::vec(inner.clone(), arity()).prop_map(FormulaR::Or),
-            (binder_typ(), inner.clone()).prop_map(|(t, f)| FormulaR::Exists(t, Box::new(f))),
-            (binder_typ(), inner.clone()).prop_map(|(t, f)| FormulaR::Forall(t, Box::new(f))),
+            (binder_typ(), inner.clone()).prop_map(quantify(FormulaR::Exists)),
+            (binder_typ(), inner.clone()).prop_map(quantify(FormulaR::Forall)),
             (inner.clone(), inner.clone(), inner).prop_map(|(c, t, e)| FormulaR::Ite(
                 Box::new(c),
                 Box::new(t),
@@ -161,27 +193,52 @@ fn formula_over(
 }
 
 pub(crate) fn term() -> impl Strategy<Value = TermR> {
+    term_with(true, false)
+}
+
+/// Quantifier-free terms (no quantifiers in `ite` conditions).
+pub(crate) fn qf_term() -> impl Strategy<Value = TermR> {
+    term_with(false, false)
+}
+
+/// Terms with every construct, but (if `linear`) only linear arithmetic:
+/// products scale by a literal, and divisors are literals (zero included).
+fn term_with(quantifiers: bool, linear: bool) -> impl Strategy<Value = TermR> {
     let leaf = prop_oneof![
         (0..NSYMS).prop_map(TermR::IntConst),
         (0..NSYMS).prop_map(TermR::RealConst),
         (-3_i64..=3, 1_i64..=3).prop_map(|(n, d)| TermR::Lit(n, d)),
         var_choice().prop_map(TermR::Var),
     ];
-    leaf.prop_recursive(3, 24, 3, |inner| {
+    leaf.prop_recursive(3, 24, 3, move |inner| {
         // `ite` conditions: half comparisons, the usual case, and half small
         // formulas over the inner terms.
         let atom = (cmp(), inner.clone(), inner.clone())
             .prop_map(|(c, a, b)| FormulaR::Cmp(c, a, b))
             .boxed();
-        let cond = prop_oneof![atom.clone(), formula_over(atom, 2, 6)];
+        let cond = prop_oneof![atom.clone(), formula_over(atom, 2, 6, quantifiers)];
         let bin = |inner: &BoxedStrategy<TermR>| (inner.clone(), inner.clone());
-        // Divisors: half integer literals (zero included), as in linear
-        // arithmetic, and half arbitrary terms.
-        let divisor = prop_oneof![(-3_i64..=3).prop_map(|k| TermR::Lit(k, 1)), inner.clone()];
+        // Divisors: integer literals (zero included), as in linear
+        // arithmetic, and (unless `linear`) as often arbitrary terms.
+        let literal = (-3_i64..=3).prop_map(|k| TermR::Lit(k, 1));
+        let divisor = if linear {
+            literal.boxed()
+        } else {
+            prop_oneof![literal, inner.clone()].boxed()
+        };
         let by = |inner: &BoxedStrategy<TermR>| (inner.clone(), divisor.clone());
+        let product = if linear {
+            ((-3_i64..=3, 1_i64..=3), inner.clone())
+                .prop_map(|((n, d), a)| TermR::Mul(vec![TermR::Lit(n, d), a]))
+                .boxed()
+        } else {
+            prop::collection::vec(inner.clone(), arity())
+                .prop_map(TermR::Mul)
+                .boxed()
+        };
         prop_oneof![
             prop::collection::vec(inner.clone(), arity()).prop_map(TermR::Add),
-            prop::collection::vec(inner.clone(), arity()).prop_map(TermR::Mul),
+            product,
             inner.clone().prop_map(|a| TermR::Neg(Box::new(a))),
             by(&inner).prop_map(|(a, b)| TermR::Div(Box::new(a), Box::new(b))),
             (by(&inner), rounding()).prop_map(|((a, b), r)| TermR::IDiv(
@@ -195,18 +252,61 @@ pub(crate) fn term() -> impl Strategy<Value = TermR> {
                 r
             )),
             inner.clone().prop_map(|a| TermR::Floor(Box::new(a))),
-            (cond, bin(&inner)).prop_map(|(c, (t, e))| TermR::Ite(
+            (cond.clone(), bin(&inner)).prop_map(|(c, (t, e))| TermR::Ite(
                 Box::new(c),
                 Box::new(t),
                 Box::new(e)
             )),
+            (array_over(inner.clone(), cond), inner.clone())
+                .prop_map(|(a, i)| TermR::Select(Box::new(a), Box::new(i))),
         ]
     })
 }
 
+/// Array terms over the array constants, with indices and elements from
+/// `term` and `ite` conditions from `cond`.
+fn array_over(
+    term: BoxedStrategy<TermR>,
+    cond: impl Strategy<Value = FormulaR> + Clone + 'static,
+) -> BoxedStrategy<ArrR> {
+    (0..NSYMS)
+        .prop_map(ArrR::Const)
+        .prop_recursive(2, 6, 2, move |inner| {
+            prop_oneof![
+                (inner.clone(), term.clone(), term.clone()).prop_map(|(a, i, v)| ArrR::Store(
+                    Box::new(a),
+                    Box::new(i),
+                    Box::new(v)
+                )),
+                (cond.clone(), inner.clone(), inner).prop_map(|(c, a, b)| ArrR::Ite(
+                    Box::new(c),
+                    Box::new(a),
+                    Box::new(b)
+                )),
+            ]
+        })
+        .boxed()
+}
+
+/// Comparisons of `term`s, and (less often) equalities of arrays over them.
+fn atom_over(term: BoxedStrategy<TermR>) -> impl Strategy<Value = FormulaR> {
+    let cmp_atom = (cmp(), term.clone(), term.clone())
+        .prop_map(|(c, a, b)| FormulaR::Cmp(c, a, b))
+        .boxed();
+    let array = array_over(term, cmp_atom.clone());
+    prop_oneof![
+        4 => cmp_atom,
+        1 => (array.clone(), array).prop_map(|(a, b)| FormulaR::ArrEq(a, b)),
+    ]
+}
+
 pub(crate) fn formula() -> impl Strategy<Value = FormulaR> {
-    let atom = (cmp(), term(), term()).prop_map(|(c, a, b)| FormulaR::Cmp(c, a, b));
-    formula_over(atom, 4, 32)
+    formula_over(atom_over(term().boxed()), 4, 32, true)
+}
+
+/// Quantifier-free formulas, including inside their terms.
+pub(crate) fn qf_formula() -> impl Strategy<Value = FormulaR> {
+    formula_over(atom_over(qf_term().boxed()), 4, 32, false)
 }
 
 /// A value of a first-order variable in the evaluator.
@@ -222,6 +322,9 @@ pub(crate) struct ModelR {
     pub ints: Vec<i64>,
     pub reals: Vec<(i64, i64)>,
     pub props: Vec<bool>,
+    /// For each array: its default element and `(index, element)` stores,
+    /// later ones overriding earlier ones.
+    pub arrays: Vec<(i64, Vec<(i64, i64)>)>,
     /// Values of free variables `0, 1, ...`, of the types in [`FREE_TYPS`].
     pub free: Vec<Val>,
 }
@@ -243,12 +346,20 @@ pub(crate) fn model() -> impl Strategy<Value = ModelR> {
         prop::collection::vec(-3_i64..=3, NSYMS),
         prop::collection::vec((-3_i64..=3, 1_i64..=3), NSYMS),
         prop::collection::vec(any::<bool>(), NSYMS),
+        prop::collection::vec(
+            (
+                -2_i64..=2,
+                prop::collection::vec((-2_i64..=2, -2_i64..=2), 0..3),
+            ),
+            NSYMS,
+        ),
         FREE_TYPS.map(value_of).to_vec(),
     )
-        .prop_map(|(ints, reals, props, free)| ModelR {
+        .prop_map(|(ints, reals, props, arrays, free)| ModelR {
             ints,
             reals,
             props,
+            arrays,
             free,
         })
 }
@@ -263,6 +374,9 @@ pub(crate) struct Fixture<'id> {
     pub ints: Vec<Symbol<'id>>,
     pub reals: Vec<Symbol<'id>>,
     pub props: Vec<Symbol<'id>>,
+    pub arrays: Vec<Symbol<'id>>,
+    /// The domains quantifiers range over when evaluating.
+    pub domains: Domains,
     /// Types of the binders enclosing the recipe being built, innermost
     /// last.
     scope: Vec<TypFo>,
@@ -286,13 +400,29 @@ impl<'id> Fixture<'id> {
         let props = (0..NSYMS)
             .map(|i| ctx.mk_symbol(&format!("p{i}"), Typ::Bool))
             .collect();
+        let arrays = (0..NSYMS)
+            .map(|i| ctx.mk_symbol(&format!("a{i}"), Typ::Arr))
+            .collect();
         Self {
             ctx,
             ints,
             reals,
             props,
+            arrays,
+            domains: Domains::Full,
             scope: Vec::new(),
         }
+    }
+
+    /// Every symbol of the fixture.
+    pub(crate) fn all_symbols(&self) -> Vec<Symbol<'id>> {
+        self.ints
+            .iter()
+            .chain(&self.reals)
+            .chain(&self.props)
+            .chain(&self.arrays)
+            .copied()
+            .collect()
     }
 
     fn sym(syms: &[Symbol<'id>], i: usize) -> Symbol<'id> {
@@ -394,10 +524,35 @@ impl<'id> Fixture<'id> {
                 let a = self.term(a);
                 self.ctx.mk_floor(a)
             }
+            TermR::Select(a, i) => {
+                let (a, i) = (self.arr_term(a), self.int_term(i));
+                let t = self.ctx.mk_select(a, i);
+                #[expect(clippy::expect_used, reason = "the index is Int")]
+                t.expect("select at an Int index")
+            }
             TermR::Ite(c, t, e) => {
                 let c = self.formula(c);
                 let (t, e) = (self.term(t), self.term(e));
                 self.ctx.mk_arith_ite(c, t, e)
+            }
+        }
+    }
+
+    pub(crate) fn arr_term(&mut self, a: &ArrR) -> ArrTerm<'id> {
+        match a {
+            ArrR::Const(i) => match self.constant(Self::sym(&self.arrays, *i)) {
+                Expr::ArrTerm(t) => t,
+                e => panic!("array constant is {e:?}"),
+            },
+            ArrR::Store(a, i, v) => {
+                let (a, i, v) = (self.arr_term(a), self.int_term(i), self.int_term(v));
+                let t = self.ctx.mk_store(a, i, v);
+                #[expect(clippy::expect_used, reason = "index and element are Int")]
+                t.expect("store of Int index and element")
+            }
+            ArrR::Ite(c, a, b) => {
+                let (c, a, b) = (self.formula(c), self.arr_term(a), self.arr_term(b));
+                self.ctx.mk_arr_ite(c, a, b)
             }
         }
     }
@@ -446,6 +601,10 @@ impl<'id> Fixture<'id> {
                 let (c, t, e) = (self.formula(c), self.formula(t), self.formula(e));
                 self.ctx.mk_formula_ite(c, t, e)
             }
+            FormulaR::ArrEq(a, b) => {
+                let (a, b) = (self.arr_term(a), self.arr_term(b));
+                self.ctx.mk_arr_eq(a, b)
+            }
         }
     }
 
@@ -474,6 +633,24 @@ impl<'id> Fixture<'id> {
                 .iter()
                 .copied()
                 .zip(m.props.iter().copied())
+                .collect(),
+            arrays: self
+                .arrays
+                .iter()
+                .zip(&m.arrays)
+                .map(|(s, (default, stores))| {
+                    let points = stores
+                        .iter()
+                        .map(|(i, v)| (QQ::of_i64(*i), QQ::of_i64(*v)))
+                        .collect();
+                    (
+                        *s,
+                        ArrV {
+                            default: QQ::of_i64(*default),
+                            points,
+                        },
+                    )
+                })
                 .collect(),
             free: m.free.clone(),
         }
@@ -528,9 +705,11 @@ impl<'id> Fixture<'id> {
                     self.eval_term(m, env, e)
                 }
             }
-            v @ (ArithTermView::App(..) | ArithTermView::Select(..)) => {
-                panic!("evaluator does not support {v:?}")
+            ArithTermView::Select(a, i) => {
+                let a = self.eval_arr(m, env, a);
+                a.get(&self.eval_term(m, env, i))
             }
+            v @ ArithTermView::App(..) => panic!("evaluator does not support {v:?}"),
         }
     }
 
@@ -549,7 +728,7 @@ impl<'id> Fixture<'id> {
                     env.pop();
                     r
                 };
-                let mut values = domain(typ).into_iter();
+                let mut values = self.domains.values(typ).into_iter();
                 match q {
                     Quantifier::Exists => values.any(&mut eval_at),
                     Quantifier::Forall => values.all(&mut eval_at),
@@ -581,9 +760,37 @@ impl<'id> Fixture<'id> {
                     self.eval_formula(m, env, e)
                 }
             }
-            v @ (FormulaView::Atom(Atom::ArrEq(..)) | FormulaView::Proposition(_)) => {
-                panic!("evaluator does not support {v:?}")
+            FormulaView::Atom(Atom::ArrEq(a, b)) => {
+                let (a, b) = (self.eval_arr(m, env, a), self.eval_arr(m, env, b));
+                a.same(&b)
             }
+            v @ FormulaView::Proposition(_) => panic!("evaluator does not support {v:?}"),
+        }
+    }
+
+    /// Evaluate an array term; see [`Self::eval_term`] for `env`.
+    pub(crate) fn eval_arr(&self, m: &Model<'id>, env: &mut Vec<Val>, a: ArrTerm<'id>) -> ArrV {
+        match self.ctx.view_arr_term(a) {
+            ArrTermView::App(sym, args) if args.is_empty() => {
+                match m.arrays.iter().find(|(s, _)| *s == sym) {
+                    Some((_, v)) => v.clone(),
+                    None => panic!("no value for array {sym:?}"),
+                }
+            }
+            ArrTermView::Store(a, i, v) => {
+                let mut a = self.eval_arr(m, env, a);
+                let (i, v) = (self.eval_term(m, env, i), self.eval_term(m, env, v));
+                a.points.push((i, v));
+                a
+            }
+            ArrTermView::Ite(c, a, b) => {
+                if self.eval_formula(m, env, c) {
+                    self.eval_arr(m, env, a)
+                } else {
+                    self.eval_arr(m, env, b)
+                }
+            }
+            v => panic!("evaluator does not support {v:?}"),
         }
     }
 
@@ -612,6 +819,7 @@ impl<'id> Fixture<'id> {
 pub(crate) struct Model<'id> {
     pub consts: Vec<(Symbol<'id>, QQ)>,
     pub props: Vec<(Symbol<'id>, bool)>,
+    pub arrays: Vec<(Symbol<'id>, ArrV)>,
     /// Values of free variables; indices past the end evaluate to zero or
     /// false.
     pub free: Vec<Val>,
@@ -622,6 +830,37 @@ impl<'id> Model<'id> {
     pub(crate) fn set_const(&mut self, sym: Symbol<'id>, v: QQ) {
         self.consts.retain(|(s, _)| *s != sym);
         self.consts.push((sym, v));
+    }
+}
+
+/// An array value in the reference evaluator: a default element and a
+/// list of stores, later ones overriding earlier ones. (Deliberately not
+/// [`crate::interpretation::ArrayValue`], so that the two can be checked
+/// against each other.)
+#[derive(Debug, Clone)]
+pub(crate) struct ArrV {
+    pub default: QQ,
+    pub points: Vec<(QQ, QQ)>,
+}
+
+impl ArrV {
+    pub(crate) fn get(&self, index: &QQ) -> QQ {
+        self.points
+            .iter()
+            .rev()
+            .find(|(i, _)| i == index)
+            .map_or_else(|| self.default.clone(), |(_, v)| v.clone())
+    }
+
+    /// Do the arrays agree at every index? Off the stored indices, each is
+    /// its default.
+    pub(crate) fn same(&self, other: &Self) -> bool {
+        self.default == other.default
+            && self
+                .points
+                .iter()
+                .chain(&other.points)
+                .all(|(i, _)| self.get(i) == other.get(i))
     }
 }
 
@@ -646,5 +885,30 @@ pub(crate) fn as_formula<'id>(e: Expr<'id>) -> Formula<'id> {
     match e {
         Expr::Formula(f) => f,
         _ => panic!("expected a formula, got {e:?}"),
+    }
+}
+
+impl<'id> Fixture<'id> {
+    /// `f` with each free variable replaced by its value in `m` (variables
+    /// past the values given get the first value), so that `f` is closed and
+    /// means what it meant at `m`.
+    pub(crate) fn at_free_values(&mut self, m: &ModelR, f: Formula<'id>) -> Formula<'id> {
+        let values: Vec<Expr<'id>> = m
+            .free
+            .iter()
+            .map(|v| match v {
+                Val::Num(q) => self.ctx.mk_real(q.clone()).into(),
+                Val::Bool(true) => self.ctx.mk_true().into(),
+                Val::Bool(false) => self.ctx.mk_false().into(),
+            })
+            .collect();
+        let Some(&fallback) = values.first() else {
+            panic!("models give free variables values");
+        };
+        let at = |i: u32, _| values.get(i as usize).copied().unwrap_or(fallback);
+        match super::substitute(&mut self.ctx, &at, f.into()) {
+            Ok(closed) => as_formula(closed),
+            Err(e) => panic!("ill-typed substitution: {e:?}"),
+        }
     }
 }

@@ -1,3 +1,6 @@
+//! De Bruijn environments: [`Env`], a persistent random-access stack that
+//! maps de Bruijn indices to values while traversing quantified formulas.
+
 use std::rc::Rc;
 
 /// A de Bruijn environment: a persistent random-access stack.

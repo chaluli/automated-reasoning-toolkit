@@ -2,7 +2,9 @@
 //!
 //! An affine term `c0 + c1*x1 + ... + cn*xn` over symbols `xi` is
 //! represented by the vector with `c0` at [`CONST_DIM`] and `ci` at
-//! `dim_of_sym(xi)`.
+//! `dim_of_sym(xi)`. A term that is not affine in the symbols (such as
+//! `floor(x)` for a real `x`) can stand for itself, as an opaque
+//! coordinate at `dim_of_term(t)`.
 
 use std::fmt;
 
@@ -31,6 +33,20 @@ pub const CONST_DIM: Dim = Dim(-1);
 /// dimension distinct from [`CONST_DIM`].
 pub fn dim_of_sym(sym: Symbol<'_>) -> Dim {
     Dim(i64::from(sym.index()))
+}
+
+/// Map an arithmetic term to its opaque dimension, below [`CONST_DIM`]
+/// (and so distinct from every symbol's): a coordinate that stands for the
+/// term's value. The same term always has the same dimension.
+pub fn dim_of_term(t: ArithTerm<'_>) -> Dim {
+    Dim(-2 - i64::from(t.index()))
+}
+
+/// Inverse of [`dim_of_term`]: the arithmetic term of `ctx` whose opaque
+/// dimension is `dim`, or `None` if there is none.
+pub fn term_of_dim<'id>(ctx: &Context<'id>, dim: Dim) -> Option<ArithTerm<'id>> {
+    let index = (-2_i64).checked_sub(dim.0)?;
+    ctx.arith_term_by_index(u32::try_from(index).ok()?)
 }
 
 /// Inverse of [`dim_of_sym`]: the symbol of `ctx` whose dimension is `dim`,
@@ -64,6 +80,8 @@ pub fn const_of_linterm(v: &QQVector) -> Option<QQ> {
 }
 
 /// Convert an arithmetic term to its affine-vector representation.
+///
+/// # Errors
 ///
 /// Returns [`Nonlinear`] if `term` contains a sub-expression that cannot be
 /// expressed as an affine combination of symbol values (uninterpreted
@@ -109,20 +127,13 @@ pub fn linterm_of<'id>(ctx: &Context<'id>, term: ArithTerm<'id>) -> Result<QQVec
                     .iter()
                     .try_fold(const_linterm(QQ::one()), |acc, v| mul_lin(&acc, v)),
                 (Op::Div, [a, b]) => {
-                    let k = constant_part(b)?;
-                    if k.is_zero() {
-                        Err(Nonlinear)
-                    } else {
-                        Ok(a.scalar_mul(&k.inverse()))
-                    }
+                    let k = constant_part(b)?.checked_inverse().ok_or(Nonlinear)?;
+                    Ok(a.scalar_mul(&k))
                 }
                 (Op::Mod, [a, b]) => {
                     let (ka, kb) = (constant_part(a)?, constant_part(b)?);
-                    if kb.is_zero() {
-                        Err(Nonlinear)
-                    } else {
-                        Ok(const_linterm(ka.modulo(&kb, Rounding::Euclid)))
-                    }
+                    let r = ka.checked_modulo(&kb, Rounding::Euclid).ok_or(Nonlinear)?;
+                    Ok(const_linterm(r))
                 }
                 (Op::Floor, [a]) => Ok(const_linterm(QQ::of_zz(&constant_part(a)?.floor()))),
                 (Op::Neg, [a]) => Ok(-a),
@@ -133,8 +144,11 @@ pub fn linterm_of<'id>(ctx: &Context<'id>, term: ArithTerm<'id>) -> Result<QQVec
     )
 }
 
-/// Extract the single constant coefficient of `v`, or [`Nonlinear`] if `v`
-/// has any non-constant coordinate.
+/// Extract the single constant coefficient of `v`.
+///
+/// # Errors
+///
+/// Returns [`Nonlinear`] if `v` has any non-constant coordinate.
 fn constant_part(v: &QQVector) -> Result<QQ, Nonlinear> {
     let (k, rest) = v.clone().pivot(CONST_DIM);
     if rest.is_zero() {
@@ -144,8 +158,11 @@ fn constant_part(v: &QQVector) -> Result<QQ, Nonlinear> {
     }
 }
 
-/// Multiply two affine vectors, succeeding only when at least one of them is
-/// a constant.
+/// Multiply two affine vectors.
+///
+/// # Errors
+///
+/// Returns [`Nonlinear`] unless at least one of them is a constant.
 fn mul_lin(x: &QQVector, y: &QQVector) -> Result<QQVector, Nonlinear> {
     if let Ok(kx) = constant_part(x) {
         Ok(y.scalar_mul(&kx))
@@ -157,10 +174,11 @@ fn mul_lin(x: &QQVector, y: &QQVector) -> Result<QQVector, Nonlinear> {
 }
 
 /// Inverse of [`linterm_of`]: the term `c0 + c1*x1 + ... + cn*xn` for the
-/// vector with `c0` at [`CONST_DIM`] and `ci` at `dim_of_sym(xi)`.
+/// vector with `c0` at [`CONST_DIM`] and `ci` at `dim_of_sym(xi)` (or at
+/// `dim_of_term(xi)`, for a term `xi`).
 ///
 /// Returns `None` if some nonzero coordinate other than [`CONST_DIM`] is not
-/// the dimension of an arithmetic symbol of `ctx`.
+/// the dimension of an arithmetic symbol or term of `ctx`.
 pub fn of_linterm<'id>(ctx: &mut Context<'id>, v: &QQVector) -> Option<ArithTerm<'id>> {
     let mut summands: Vec<ArithTerm<'id>> = Vec::new();
     for (dim, coeff) in v.iter() {
@@ -168,9 +186,13 @@ pub fn of_linterm<'id>(ctx: &mut Context<'id>, v: &QQVector) -> Option<ArithTerm
             summands.push(ctx.mk_real(coeff.clone()));
             continue;
         }
-        let sym = sym_of_dim(ctx, dim)?;
-        let Ok(Expr::ArithTerm(t)) = ctx.mk_const(sym) else {
-            return None;
+        let t = if dim < CONST_DIM {
+            term_of_dim(ctx, dim)?
+        } else {
+            let Ok(Expr::ArithTerm(t)) = ctx.mk_const(sym_of_dim(ctx, dim)?) else {
+                return None;
+            };
+            t
         };
         let term = if *coeff == QQ::one() {
             t
@@ -508,7 +530,7 @@ mod properties {
             with_fixture(|fx| {
                 let t = term_of_vec(&mut fx.ctx, |ctx, d| ctx.mk_int(d.0 * 3 + 1), &v);
                 let m = fx.model(&crate::syntax::testing::ModelR {
-                    ints: vec![], reals: vec![], props: vec![], free: vec![],
+                    ints: vec![], reals: vec![], props: vec![], arrays: vec![], free: vec![],
                 });
                 let all = v.iter().fold(QQ::zero(), |acc, (d, c)| acc + c * &interp(d));
                 prop_assert_eq!(fx.value(&m, t), all);
