@@ -351,7 +351,7 @@ pub fn mbp_virtual_term<'id>(
 /// Select a term (with no infinitesimals or infinities) for the real
 /// constant `x` from the literals of an implicant that holds in `model`,
 /// such that substituting it for `x` keeps the literals true in `model`:
-/// a model-based projection to a term, as SRK's `select_real_term`.
+/// a model-based projection to a term.
 ///
 /// Literals are first made linear using the model, as for
 /// [`mbp_int_term`](super::mbp_int_term). If `x` occurs in no floor atom,

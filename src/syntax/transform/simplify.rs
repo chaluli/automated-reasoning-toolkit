@@ -1,6 +1,5 @@
-//! Syntactic simplifications, as in SRK's `srkSimplify`: flattening
-//! junctions, eliminating term `ite`s, purification, eliminating `floor`,
-//! and partitioning implicants. (Simplifications that need a solver are in
+//! Syntactic simplifications: flattening junctions, eliminating term
+//! `ite`s, purification, eliminating `floor`, and partitioning implicants. (Simplifications that need a solver are in
 //! [`crate::smt::simplify`].)
 
 use std::cell::RefCell;

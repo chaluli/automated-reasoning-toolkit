@@ -1,6 +1,5 @@
 //! Projection of integer constants: a model-guided version of Cooper's
-//! method, as in SRK's `select_int_term`, extended to bounds that are not
-//! integer-valued.
+//! method, extended to bounds that are not integer-valued.
 //!
 //! The bound `a*x + t <= 0` on an integer `x` (with `a > 0`) is met by
 //! `floor(-t/a)`, and eliminating `x` can leave divisibility conditions

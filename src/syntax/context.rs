@@ -906,9 +906,9 @@ impl<'id> Context<'id> {
     }
 
     /// Compute the type of a node about to be interned, from the cached types
-    /// of its children. This follows SRK's typing rules: integral literals are
-    /// `Int`, and `+`, `*`, `mod`, `-` and arithmetic `ite` are `Int` iff all
-    /// their arithmetic operands are `Int`.
+    /// of its children: integral literals are `Int`, and `+`, `*`, `mod`, `-`
+    /// and arithmetic `ite` are `Int` iff all their arithmetic operands are
+    /// `Int`.
     fn node_typ(&self, node: &SExprNode<'id>) -> TypFo {
         let join = |a: TypFo, b: TypFo| match (a, b) {
             (TypFo::Int, TypFo::Int) => TypFo::Int,
