@@ -1,0 +1,9 @@
+# Seeds for failure cases proptest has generated in the past. It is
+# automatically read and these particular cases re-run before any
+# novel cases are generated.
+#
+# It is recommended to check this file in to source control so that
+# everyone who runs the test benefits from these saved cases.
+cc 968254bcceeb796524f299e66d3e11b9bc38c97ceb333a4334255b80265fa379 # shrinks to phi = Ite(Or([Exists(Real, Cmp(Eq, RealConst(0), RealConst(0)))]), Exists(Real, Cmp(Eq, RealConst(0), Neg(Add([Var(0), RealConst(1), RealConst(1)])))), Ite(Not(True), Var(1), True)), m = ModelR { ints: [2, 3], reals: [(-3, 2), (3, 3)], props: [false, false], arrays: [(2, []), (0, [])], free: [Num(QQ(Ratio { numer: 0, denom: 1 })), Num(QQ(Ratio { numer: 1, denom: 1 })), Bool(true)] }
+cc 2db8515d9ee157504be443e134fdb89989efaa7273ea6d47815715441eb0fb4d # shrinks to steps = [false], phi = Forall(Int, Forall(Real, Ite(Ite(Prop(0), Cmp(Leq, Mul([Lit(0, 1), IntConst(0)]), Add([Floor(RealConst(0)), Div(Lit(1, 1), Lit(1, 1)), Mod(Var(0), Lit(-2, 1), Euclid), Var(1)])), Exists(Int, True)), Ite(Var(0), True, Cmp(Eq, Lit(-3, 1), Floor(Var(5)))), True))), m = ModelR { ints: [0, 0], reals: [(0, 1), (0, 1)], props: [false, false], arrays: [(0, []), (0, [])], free: [Num(QQ(0)), Num(QQ(0)), Bool(false)] }
+cc 3af1b09da301e3472a0317e8a0b1022eec307d33e9aff81896a2e99258e955cf # shrinks to phi = Not(Not(True)), m = ModelR { ints: [0, 0], reals: [(0, 1), (0, 1)], props: [false, false], arrays: [(0, []), (0, [])], free: [Num(QQ(Ratio { numer: 0, denom: 1 })), Num(QQ(Ratio { numer: 0, denom: 1 })), Bool(false)] }

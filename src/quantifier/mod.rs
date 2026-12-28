@@ -11,6 +11,8 @@
 //!   model-guided version of Cooper's method.
 //! - [`qe_mbp`]: quantifier elimination by enumerating model-based
 //!   projections with a [`Solver`](crate::smt::Solver).
+//! - [`strategy`]: strategy improvement, which decides a formula by
+//!   synthesising a winning strategy for the game it defines.
 //!
 //! Projection handles linear arithmetic over integers and reals together
 //! (LIRA), with `floor` and `mod` by constants. Literals are made linear
@@ -26,6 +28,7 @@
 mod integer;
 mod linear;
 mod qe;
+pub mod strategy;
 #[cfg(test)]
 mod tests;
 mod virtual_term;

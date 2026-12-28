@@ -10,7 +10,8 @@ use crate::linalg::{Dim, QQVector};
 use crate::num::{Rounding, QQ, ZZ};
 use crate::syntax::traverse::{try_memo_dfs, Step};
 use crate::syntax::{
-    ArithCmp, ArithTerm, ArithTermView, Atom, Context, Formula, FormulaView, Symbol, Typ, TypArith,
+    substitute_map, ArithCmp, ArithTerm, ArithTermView, Atom, Context, Expr, Formula, FormulaView,
+    Symbol, SymbolMap, Typ, TypArith,
 };
 
 /// A linear constraint over affine vectors (see [`crate::linalg::affine`]).
@@ -132,6 +133,101 @@ pub(super) fn floor_of<'id>(
     side.push(Constraint::Compare(ArithCmp::Lt, above));
     floor.add_term(CONST_DIM, n);
     Ok(floor + atom)
+}
+
+/// `constraints` with the term `s` for the constant `x`, which hold in
+/// `model` if `constraints` hold in `model` with `x` at `s`'s value. The
+/// coordinate of `x` is replaced by `s`, and each opaque coordinate whose
+/// term mentions `x` by the linearisation of the term with `s` for `x`
+/// (whose side constraints are added).
+///
+/// `s` must not mention `x`.
+///
+/// # Errors
+///
+/// Returns [`ProjectionError::Nonlinear`] (naming `x`) if a term that
+/// mentions `x` is not linear (see [`linearize_literal`]),
+/// [`ProjectionError::Unbound`] if `model` lacks a value it needs,
+/// [`ProjectionError::Mixed`] if a term that must be integer-valued has a
+/// value that is not an integer, and [`ProjectionError::Coordinate`] if
+/// `s` has a coordinate that is not a symbol or term of `ctx`.
+pub(super) fn substitute<'id>(
+    ctx: &mut Context<'id>,
+    model: &Interpretation<'id>,
+    x: Symbol<'id>,
+    s: &QQVector,
+    constraints: Vec<Constraint>,
+) -> Result<Vec<Constraint>, ProjectionError> {
+    let dim = dim_of_sym(x);
+    // The replacement of each coordinate that changes.
+    let mut replace: Vec<(Dim, QQVector)> = vec![(dim, s.clone())];
+    let mut side = Vec::new();
+    let mut x_term = None;
+    let dims: Vec<Dim> = constraints
+        .iter()
+        .flat_map(|c| c.vector().iter().map(|(d, _)| d))
+        .collect();
+    for d in dims {
+        let Some(t) = term_of_dim(ctx, d) else {
+            continue;
+        };
+        if replace.iter().any(|(e, _)| *e == d) || !ctx.symbols(t).contains(&x) {
+            continue;
+        }
+        let x_term = match x_term {
+            Some(t) => t,
+            None => *x_term.insert(replacement_term(ctx, x, s)?),
+        };
+        let map = SymbolMap::from([(x, Expr::ArithTerm(x_term))]);
+        let Ok(Expr::ArithTerm(t)) = substitute_map(ctx, &map, t.into()) else {
+            return Err(ProjectionError::Nonlinear {
+                symbol: ctx.show_symbol(x).to_string(),
+            });
+        };
+        let mut lin = Linearizer {
+            ctx,
+            model,
+            blame: Some(x),
+            literal: None,
+            side: Vec::new(),
+        };
+        let v = lin.linearize(t)?;
+        side.append(&mut lin.side);
+        replace.push((d, v));
+    }
+    let at = |v: QQVector| {
+        replace.iter().fold(v, |v, (d, r)| {
+            let (a, rest) = v.pivot(*d);
+            rest + r.scalar_mul(&a)
+        })
+    };
+    Ok(side
+        .into_iter()
+        .chain(constraints)
+        .map(|c| match c {
+            Constraint::Compare(op, v) => Constraint::Compare(op, at(v)),
+            Constraint::Divides(m, v) => Constraint::Divides(m, at(v)),
+        })
+        .collect())
+}
+
+/// `s` as a term to substitute for `x`: floored if `x` is an `Int` and `s`
+/// is not (which changes nothing where `s` is an integer).
+fn replacement_term<'id>(
+    ctx: &mut Context<'id>,
+    x: Symbol<'id>,
+    s: &QQVector,
+) -> Result<ArithTerm<'id>, ProjectionError> {
+    let t = of_linterm(ctx, s).ok_or_else(|| ProjectionError::Coordinate {
+        vector: format!("{s:?}"),
+    })?;
+    Ok(
+        if *ctx.typ_symbol(x) == Typ::Int && ctx.arith_term_typ(t) != TypArith::Int {
+            ctx.mk_floor(t)
+        } else {
+            t
+        },
+    )
 }
 
 impl Constraint {
