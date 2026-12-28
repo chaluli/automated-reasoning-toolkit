@@ -11,7 +11,8 @@
 //!   implicants.
 //! - [`smt`]: the [`Solver`](smt::Solver) interface, an incremental solver
 //!   over pluggable [`Backend`](smt::Backend)s (Z3 and cvc5, behind cargo
-//!   features), and solver-based simplification.
+//!   features), solver-based simplification, and an SMT-LIB
+//!   [parser](smt::parser) and [printer](smt::printer).
 //! - [`quantifier`]: model-based projection and quantifier elimination for
 //!   linear integer and real arithmetic, and [strategy
 //!   improvement](quantifier::strategy), which decides quantified formulas

@@ -60,6 +60,7 @@ pub use expr::{
 };
 pub(crate) use expr::{ExprId, SExprNode};
 pub use pretty::ExprDisplay;
+pub(crate) use substitution::shift_vars;
 pub use substitution::{
     rewrite, substitute, substitute_const, substitute_map, IndexOverflow, RewriteError, Rewriter,
     SubstError,
