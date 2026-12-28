@@ -125,13 +125,19 @@ pub use rug_impl::{QQ, ZZ};
 /// In every mode `|r| < |b|`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum Rounding {
+    /// Round toward zero: `trunc(a / b)`.
     Truncate,
+    /// Round toward negative infinity: `floor(a / b)`.
     Floor,
+    /// Round so that the remainder is nonnegative: `floor(a / b)` if
+    /// `b > 0`, and `ceil(a / b)` if `b < 0`.
     Euclid,
 }
 
 impl ZZ {
     /// The quotient of `self / b`, rounded according to `rounding`.
+    ///
+    /// # Panics
     ///
     /// Panics if `b` is zero.
     pub fn idiv(&self, b: &Self, rounding: Rounding) -> ZZ {
@@ -155,14 +161,28 @@ impl ZZ {
 
     /// The remainder `self - b * self.idiv(b, rounding)`.
     ///
+    /// # Panics
+    ///
     /// Panics if `b` is zero.
     pub fn modulo(&self, b: &Self, rounding: Rounding) -> Self {
         self - &(b * &self.idiv(b, rounding))
+    }
+
+    /// [`idiv`](Self::idiv), or `None` if `b` is zero.
+    pub fn checked_idiv(&self, b: &Self, rounding: Rounding) -> Option<ZZ> {
+        (!b.is_zero()).then(|| self.idiv(b, rounding))
+    }
+
+    /// [`modulo`](Self::modulo), or `None` if `b` is zero.
+    pub fn checked_modulo(&self, b: &Self, rounding: Rounding) -> Option<Self> {
+        (!b.is_zero()).then(|| self.modulo(b, rounding))
     }
 }
 
 impl QQ {
     /// The integer quotient of `self / b`, rounded according to `rounding`.
+    ///
+    /// # Panics
     ///
     /// Panics if `b` is zero.
     pub fn idiv(&self, b: &Self, rounding: Rounding) -> ZZ {
@@ -181,9 +201,31 @@ impl QQ {
 
     /// The remainder `self - b * self.idiv(b, rounding)`.
     ///
+    /// # Panics
+    ///
     /// Panics if `b` is zero.
     pub fn modulo(&self, b: &Self, rounding: Rounding) -> Self {
         self - b * Self::of_zz(&self.idiv(b, rounding))
+    }
+
+    /// [`idiv`](Self::idiv), or `None` if `b` is zero.
+    pub fn checked_idiv(&self, b: &Self, rounding: Rounding) -> Option<ZZ> {
+        (!b.is_zero()).then(|| self.idiv(b, rounding))
+    }
+
+    /// [`modulo`](Self::modulo), or `None` if `b` is zero.
+    pub fn checked_modulo(&self, b: &Self, rounding: Rounding) -> Option<Self> {
+        (!b.is_zero()).then(|| self.modulo(b, rounding))
+    }
+
+    /// The exact quotient `self / b`, or `None` if `b` is zero.
+    pub fn checked_div(&self, b: &Self) -> Option<Self> {
+        (!b.is_zero()).then(|| self / b)
+    }
+
+    /// The reciprocal `1 / self`, or `None` if `self` is zero.
+    pub fn checked_inverse(&self) -> Option<Self> {
+        (!self.is_zero()).then(|| self.inverse())
     }
 }
 
@@ -200,6 +242,24 @@ mod properties {
     use super::{Rounding, QQ, ZZ};
 
     proptest! {
+        /// The checked operations fail exactly on division by zero, and
+        /// otherwise agree with the unchecked ones.
+        #[test]
+        fn checked_division_fails_exactly_on_zero(
+            a in qq(),
+            b in prop_oneof![Just(QQ::zero()), qq()],
+            m in zz(),
+            n in prop_oneof![Just(ZZ::zero()), zz()],
+            r in rounding(),
+        ) {
+            prop_assert_eq!(a.checked_div(&b), (!b.is_zero()).then(|| &a / &b));
+            prop_assert_eq!(b.checked_inverse(), (!b.is_zero()).then(|| b.inverse()));
+            prop_assert_eq!(a.checked_idiv(&b, r), (!b.is_zero()).then(|| a.idiv(&b, r)));
+            prop_assert_eq!(a.checked_modulo(&b, r), (!b.is_zero()).then(|| a.modulo(&b, r)));
+            prop_assert_eq!(m.checked_idiv(&n, r), (!n.is_zero()).then(|| m.idiv(&n, r)));
+            prop_assert_eq!(m.checked_modulo(&n, r), (!n.is_zero()).then(|| m.modulo(&n, r)));
+        }
+
         /// Integer division agrees with rational division rounded the same
         /// way, and `a = q*b + r`.
         #[test]

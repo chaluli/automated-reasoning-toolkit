@@ -6,6 +6,7 @@ use crate::num::{QQ, ZZ};
 ///
 /// Implementations must satisfy associativity; nothing checks it.
 pub trait Semigroup: Clone {
+    /// The product `a * b`.
     fn mul(a: &Self, b: &Self) -> Self;
 }
 
@@ -15,13 +16,18 @@ pub trait Semigroup: Clone {
 /// Implementations must satisfy these laws; nothing checks them. `is_zero`
 /// must agree with `== zero()` (override it only for efficiency).
 pub trait AbelianGroup: Clone + PartialEq {
+    /// The identity of `add`.
     fn zero() -> Self;
+    /// The sum `a + b`.
     fn add(a: &Self, b: &Self) -> Self;
+    /// The inverse `-a`.
     fn negate(a: &Self) -> Self;
 
+    /// The difference `a - b`: `add(a, negate(b))`.
     fn sub(a: &Self, b: &Self) -> Self {
         Self::add(a, &Self::negate(b))
     }
+    /// Is `a` equal to `zero()`?
     fn is_zero(a: &Self) -> bool {
         *a == Self::zero()
     }
@@ -37,15 +43,22 @@ pub trait AbelianGroup: Clone + PartialEq {
 /// algebra, for example, relies on commutativity). `is_zero` must agree with
 /// `== zero()` (override it only for efficiency).
 pub trait Ring: Clone + PartialEq {
+    /// The identity of `add`.
     fn zero() -> Self;
+    /// The identity of `mul`.
     fn one() -> Self;
+    /// The sum `a + b`.
     fn add(a: &Self, b: &Self) -> Self;
+    /// The product `a * b`.
     fn mul(a: &Self, b: &Self) -> Self;
+    /// The additive inverse `-a`.
     fn negate(a: &Self) -> Self;
 
+    /// The difference `a - b`: `add(a, negate(b))`.
     fn sub(a: &Self, b: &Self) -> Self {
         Self::add(a, &Self::negate(b))
     }
+    /// Is `a` equal to `zero()`?
     fn is_zero(a: &Self) -> bool {
         *a == Self::zero()
     }
@@ -79,6 +92,7 @@ impl<R: Ring> AbelianGroup for R {
 ///
 /// Implementations must satisfy these laws; nothing checks them.
 pub trait Semilattice: Clone + PartialEq {
+    /// The join (least upper bound) of `a` and `b`.
     fn join(a: &Self, b: &Self) -> Self;
 }
 
@@ -88,6 +102,7 @@ pub trait Semilattice: Clone + PartialEq {
 ///
 /// Implementations must satisfy these laws; nothing checks them.
 pub trait Lattice: Semilattice {
+    /// The meet (greatest lower bound) of `a` and `b`.
     fn meet(a: &Self, b: &Self) -> Self;
 }
 

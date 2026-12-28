@@ -13,9 +13,12 @@ struct NoSolution;
 /// on the right-hand-side column `b_column` (if any). Returns the
 /// `(pivot_column, row)` pairs produced, in the order they were eliminated,
 /// where `row` expresses the pivot variable in terms of `b_column` and the
-/// non-pivot columns and pivots of later pairs: `x_pivot = row · x`. Fails
-/// with [`NoSolution`] if a row's only nonzero entry is in `b_column`, so
-/// never when `b_column` is `None` (matrices hold no zero rows).
+/// non-pivot columns and pivots of later pairs: `x_pivot = row · x`.
+///
+/// # Errors
+///
+/// Returns [`NoSolution`] if a row's only nonzero entry is in `b_column`,
+/// so never when `b_column` is `None` (matrices hold no zero rows).
 fn row_echelon_form(
     mat: QQMatrix,
     b_column: Option<Dim>,
@@ -63,6 +66,11 @@ fn back_substitute(rr: &[(Dim, QQVector)], mut soln: QQVector) -> QQVector {
 /// Coordinates that don't appear in `mat` are unconstrained, so `dimensions`
 /// keeps the result finite. Pass `mat.column_set()` to get the nullspace over
 /// the columns of `mat`. Repeated entries in `dimensions` are ignored.
+///
+/// # Panics
+///
+/// Only on an internal error: elimination without a right-hand side
+/// cannot fail.
 pub fn nullspace(mat: &QQMatrix, dimensions: impl IntoIterator<Item = Dim>) -> Vec<QQVector> {
     let dimensions: BTreeSet<Dim> = dimensions.into_iter().collect();
     // Coordinates outside `dimensions` are fixed at 0, so their columns
@@ -104,19 +112,19 @@ pub fn solve(mat: &QQMatrix, b: &QQVector) -> Option<QQVector> {
 /// Given two matrices `A` and `B`, compute matrices `C` and `D` such that
 /// `C*A = D*B` and the rows of `C*A` form a basis for the intersection of the
 /// rowspaces of `A` and `B`.
-///
-/// # Panics
-///
-/// Panics if a row index `i` of `A` or `B` is outside `-2^30 <= i < 2^30`.
 pub fn intersect_rowspace(a: &QQMatrix, b: &QQMatrix) -> (QQMatrix, QQMatrix) {
+    // Renumber the rows of each matrix `0..n` so that interlacing cannot
+    // overflow; C's and D's columns are renumbered back at the end.
+    let (a, a_rows) = compact_rows(a);
+    let (b, b_rows) = compact_rows(b);
     // Column 2i holds row i of A; column 2i+1 holds row i of -B.
     let mut mat_a = QQMatrix::zero();
     for (i, j, k) in a.entries() {
-        mat_a.add_entry(j, i.interlaced(false), k.clone());
+        mat_a.add_entry(j, interlaced(i, false), k.clone());
     }
     let mut mat = mat_a.clone();
     for (i, j, k) in b.entries() {
-        mat.add_entry(j, i.interlaced(true), -k);
+        mat.add_entry(j, interlaced(i, true), -k);
     }
 
     let mut c = QQMatrix::zero();
@@ -131,8 +139,8 @@ pub fn intersect_rowspace(a: &QQMatrix, b: &QQMatrix) -> (QQMatrix, QQMatrix) {
         candidate.add_row(extra_row, mat_a.row(col));
         if let Some(solution) = solve(&candidate, &QQVector::of_term(extra_row, QQ::one())) {
             let (c_row, d_row) = solution.deinterlace();
-            c.add_row(Dim::of_index(found), c_row);
-            d.add_row(Dim::of_index(found), d_row);
+            c.add_row(Dim::of_index(found), restore(&c_row, &a_rows));
+            d.add_row(Dim::of_index(found), restore(&d_row, &b_rows));
             mat = candidate;
             found += 1;
         }
@@ -149,22 +157,68 @@ pub fn intersect_rowspace(a: &QQMatrix, b: &QQMatrix) -> (QQMatrix, QQMatrix) {
 /// rows of `A` and `d` is zero outside the nonzero rows of `B`. (A coefficient
 /// on an all-zero row is unconstrained, and there are infinitely many such
 /// rows, so they are excluded.)
-///
-/// # Panics
-///
-/// Panics if a row index `i` of `A` or `B` is outside `-2^30 <= i < 2^30`.
 pub fn pushout(a: &QQMatrix, b: &QQMatrix) -> (QQMatrix, QQMatrix) {
-    let interleaved = a.transpose().interlace_columns(&(-b).transpose());
+    // As in `intersect_rowspace`, interlace renumbered rows.
+    let (a, a_rows) = compact_rows(a);
+    let (b, b_rows) = compact_rows(b);
+    let mut interleaved = QQMatrix::zero();
+    for (i, j, k) in a.entries() {
+        interleaved.add_entry(j, interlaced(i, false), k.clone());
+    }
+    for (i, j, k) in b.entries() {
+        interleaved.add_entry(j, interlaced(i, true), -k);
+    }
     let pairs = nullspace(&interleaved, interleaved.column_set());
 
     let mut c = QQMatrix::zero();
     let mut d = QQMatrix::zero();
     for (i, soln) in pairs.into_iter().enumerate() {
         let (sc, sd) = soln.deinterlace();
-        c.add_row(Dim::of_index(i), sc);
-        d.add_row(Dim::of_index(i), sd);
+        c.add_row(Dim::of_index(i), restore(&sc, &a_rows));
+        d.add_row(Dim::of_index(i), restore(&sd, &b_rows));
     }
     (c, d)
+}
+
+/// `m` with its rows renumbered `0..n` in order, and the original index of
+/// each row.
+fn compact_rows(m: &QQMatrix) -> (QQMatrix, Vec<Dim>) {
+    let rows: Vec<Dim> = m.row_set().into_iter().collect();
+    let compact = QQMatrix::of_rows(rows.iter().map(|&i| m.row(i)));
+    (compact, rows)
+}
+
+/// Where row `i` of a [`compact_rows`] matrix goes when two are interlaced.
+///
+/// Assumes `0 <= i < 2^62`, which holds for row numbers of a matrix that
+/// fits in memory.
+fn interlaced(i: Dim, odd: bool) -> Dim {
+    #[expect(
+        clippy::expect_used,
+        reason = "a matrix with 2^62 rows does not fit in memory"
+    )]
+    i.interlaced(odd).expect("interlaced: more than 2^62 rows")
+}
+
+/// `v`, indexed by renumbered rows, indexed by the original rows instead.
+///
+/// Assumes every dimension of `v` is a position in `rows`, which holds for
+/// solutions over the columns of an interlaced pair of [`compact_rows`]
+/// matrices.
+fn restore(v: &QQVector, rows: &[Dim]) -> QQVector {
+    v.iter()
+        .map(|(d, k)| {
+            #[expect(
+                clippy::expect_used,
+                reason = "a solution's dimensions are columns of the interlaced matrix"
+            )]
+            let row = usize::try_from(d.0)
+                .ok()
+                .and_then(|d| rows.get(d))
+                .expect("restore: dimension is not a renumbered row");
+            (*row, k.clone())
+        })
+        .collect()
 }
 
 /// Given `A` and `B`, find `C` such that `C*B = A` if one exists. `C` exists
@@ -222,6 +276,28 @@ mod properties {
     use crate::linalg::testing::{dim, independent, rank, rows, small_matrix, small_vector};
     use crate::num::testing::small_qq;
 
+    /// A dimension at the extremes of `i64`, chosen by `d`.
+    fn extreme(d: Dim) -> Dim {
+        match d.0 {
+            0 => Dim(i64::MIN),
+            1 => Dim(i64::MIN + 1),
+            2 => Dim(i64::MAX - 1),
+            _ => Dim(i64::MAX),
+        }
+    }
+
+    /// Small matrices whose rows are either small or at the extremes of
+    /// `i64` (where interlacing row indices would overflow).
+    fn rows_anywhere() -> impl Strategy<Value = QQMatrix> {
+        prop_oneof![
+            small_matrix(),
+            small_matrix().prop_map(|a| a.entries().fold(QQMatrix::zero(), |mut m, (i, j, k)| {
+                m.add_entry(extreme(i), j, k.clone());
+                m
+            })),
+        ]
+    }
+
     proptest! {
         /// `solve` is sound (`A x = b`) and complete for consistent systems.
         #[test]
@@ -238,16 +314,10 @@ mod properties {
         }
 
         /// `solve` and `nullspace` work wherever the columns are, including
-        /// at the extremes of `i32` (where a naively chosen extra column
+        /// at the extremes of `i64` (where a naively chosen extra column
         /// would overflow).
         #[test]
         fn solve_and_nullspace_at_extreme_dims(a in small_matrix(), x0 in small_vector()) {
-            let extreme = |d: Dim| match d.0 {
-                0 => Dim(i32::MIN),
-                1 => Dim(i32::MIN + 1),
-                2 => Dim(i32::MAX - 1),
-                _ => Dim(i32::MAX),
-            };
             let a = a
                 .entries()
                 .fold(QQMatrix::zero(), |mut m, (i, j, k)| {
@@ -304,7 +374,7 @@ mod properties {
 
         /// `C A = D B`, and its rows are a basis of rowspace(A) ∩ rowspace(B).
         #[test]
-        fn intersect_rowspace_spec(a in small_matrix(), b in small_matrix()) {
+        fn intersect_rowspace_spec(a in rows_anywhere(), b in rows_anywhere()) {
             let (c, d) = intersect_rowspace(&a, &b);
             let ca = &c * &a;
             prop_assert_eq!(&ca, &(&d * &b));
@@ -318,12 +388,24 @@ mod properties {
         /// The rows `(c_i, d_i)` of the pushout form a basis of all pairs
         /// `(e, f)` (over the nonzero rows of A and B) with `e A = f B`.
         #[test]
-        fn pushout_spec(a in small_matrix(), b in small_matrix()) {
+        fn pushout_spec(a in rows_anywhere(), b in rows_anywhere()) {
             let (c, d) = pushout(&a, &b);
             prop_assert_eq!(&c * &a, &d * &b);
+            // c is over the rows of A, and d over those of B.
+            prop_assert!(c.column_set().is_subset(&a.row_set()));
+            prop_assert!(d.column_set().is_subset(&b.row_set()));
+            // Pair i as one vector: c_i's entry for the k-th row of A at k,
+            // then d_i's entry for the k-th row of B after those.
+            let (a_rows, b_rows) = (a.row_set(), b.row_set());
+            let pair = |i: Dim| -> QQVector {
+                let left = a_rows.iter().map(|&r| c.entry(i, r));
+                let right = b_rows.iter().map(|&r| d.entry(i, r));
+                (0..).map(Dim).zip(left.chain(right)).collect()
+            };
             let pairs: Vec<QQVector> = (0..)
                 .map(Dim)
-                .map_while(|i| (c.row_set().contains(&i) || d.row_set().contains(&i)).then(|| c.row(i).interlace(&d.row(i))))
+                .take_while(|i| c.row_set().contains(i) || d.row_set().contains(i))
+                .map(pair)
                 .collect();
             prop_assert_eq!(pairs.len(), c.row_set().union(&d.row_set()).count());
             prop_assert!(independent(&pairs));
@@ -364,7 +446,7 @@ mod properties {
         #[test]
         fn jordan_chain_spec(
             lambda in small_qq(),
-            entries in prop::collection::vec((0..4, 0..4, small_qq()), 0..8),
+            entries in prop::collection::vec((0..4_i64, 0..4_i64, small_qq()), 0..8),
             v in small_vector(),
         ) {
             let n = entries

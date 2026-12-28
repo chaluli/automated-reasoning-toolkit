@@ -1,3 +1,6 @@
+//! Arithmetic backend on the pure-Rust `num-bigint` and `num-rational`
+//! crates (the default `num-backend` feature).
+
 use num_bigint::BigInt;
 use num_integer::Integer;
 use num_rational::BigRational;
@@ -11,14 +14,17 @@ pub struct ZZ(BigInt);
 impl_arith_ops!(ZZ);
 
 impl ZZ {
+    /// The integer `0`.
     pub fn zero() -> Self {
         Self(BigInt::zero())
     }
 
+    /// The integer `1`.
     pub fn one() -> Self {
         Self(BigInt::one())
     }
 
+    /// The integer `n`.
     pub fn of_i64(n: i64) -> Self {
         Self(BigInt::from(n))
     }
@@ -33,6 +39,7 @@ impl ZZ {
         s.parse::<BigInt>().ok().map(Self)
     }
 
+    /// This integer as an `i64`, or `None` if it is out of range.
     pub fn to_i64(&self) -> Option<i64> {
         self.0.to_i64()
     }
@@ -53,12 +60,17 @@ impl ZZ {
         Self(-&self.0)
     }
 
+    /// The absolute value `|self|`.
     pub fn abs(&self) -> Self {
         Self(self.0.abs())
     }
 
     /// The quotient rounded toward negative infinity; the primitive behind
-    /// [`ZZ::idiv`]. Panics if `other` is zero.
+    /// [`ZZ::idiv`].
+    ///
+    /// # Panics
+    ///
+    /// Panics if `other` is zero.
     pub(crate) fn div_floor(&self, other: &Self) -> Self {
         Self(self.0.div_floor(&other.0))
     }
@@ -73,14 +85,17 @@ impl ZZ {
         Self(self.0.lcm(&other.0))
     }
 
+    /// Is this integer `0`?
     pub fn is_zero(&self) -> bool {
         self.0.is_zero()
     }
 
+    /// Is this integer greater than `0`?
     pub fn is_positive(&self) -> bool {
         self.0.is_positive()
     }
 
+    /// Is this integer less than `0`?
     pub fn is_negative(&self) -> bool {
         self.0.is_negative()
     }
@@ -109,18 +124,22 @@ impl_arith_ops!(QQ);
 impl_div_op!(QQ);
 
 impl QQ {
+    /// The rational `0`.
     pub fn zero() -> Self {
         Self(BigRational::zero())
     }
 
+    /// The rational `1`.
     pub fn one() -> Self {
         Self(BigRational::one())
     }
 
+    /// The rational `n`.
     pub fn of_i64(n: i64) -> Self {
         Self(BigRational::from(BigInt::from(n)))
     }
 
+    /// The integer `z` as a rational.
     pub fn of_zz(z: &ZZ) -> Self {
         Self(BigRational::from(z.0.clone()))
     }
@@ -151,14 +170,17 @@ impl QQ {
         Some(Self(BigRational::new(n.parse::<BigInt>().ok()?, den)))
     }
 
+    /// The numerator in lowest terms (with the sign of `self`).
     pub fn numerator(&self) -> ZZ {
         ZZ(self.0.numer().clone())
     }
 
+    /// The denominator in lowest terms: always positive.
     pub fn denominator(&self) -> ZZ {
         ZZ(self.0.denom().clone())
     }
 
+    /// This rational as an integer, or `None` if it is not one.
     pub fn to_zz(&self) -> Option<ZZ> {
         if self.0.is_integer() {
             Some(ZZ(self.0.numer().clone()))
@@ -167,6 +189,8 @@ impl QQ {
         }
     }
 
+    /// This rational as an `i64`, or `None` if it is not an integer or
+    /// is out of range.
     pub fn to_i64(&self) -> Option<i64> {
         self.to_zz().and_then(|z| z.to_i64())
     }
@@ -191,6 +215,7 @@ impl QQ {
         Self(-&self.0)
     }
 
+    /// The absolute value `|self|`.
     pub fn abs(&self) -> Self {
         Self(self.0.abs())
     }
@@ -204,14 +229,17 @@ impl QQ {
         Self(self.0.recip())
     }
 
+    /// The greatest integer at most `self`: `floor(self)`.
     pub fn floor(&self) -> ZZ {
         ZZ(self.0.floor().numer().clone())
     }
 
+    /// The least integer at least `self`: `ceil(self)`.
     pub fn ceiling(&self) -> ZZ {
         ZZ(self.0.ceil().numer().clone())
     }
 
+    /// `self` raised to the power `n` (with `self^0 = 1`).
     pub fn exp(&self, n: u32) -> Self {
         Self(num_traits::pow::Pow::pow(&self.0, n as usize))
     }
@@ -243,18 +271,22 @@ impl QQ {
         (self * other).abs().div_ref(&self.gcd(other))
     }
 
+    /// Is this rational `0`?
     pub fn is_zero(&self) -> bool {
         self.0.is_zero()
     }
 
+    /// Is this rational greater than `0`?
     pub fn is_positive(&self) -> bool {
         self.0.is_positive()
     }
 
+    /// Is this rational less than `0`?
     pub fn is_negative(&self) -> bool {
         self.0.is_negative()
     }
 
+    /// Is this rational an integer?
     pub fn is_integer(&self) -> bool {
         self.0.is_integer()
     }

@@ -5,3 +5,4 @@
 # It is recommended to check this file in to source control so that
 # everyone who runs the test benefits from these saved cases.
 cc e79719bf684f2d914a4da75bf74ef873ab0ad83c8ae45dcbe1c9f8be68daf38a # shrinks to a = {3: {0: QQ(Ratio { numer: -1, denom: 1 }), 3: QQ(Ratio { numer: -1, denom: 1 })}}, dims = [3]
+cc 728f8536f087fc5261b1e323774a88cde5206927f8a7a9db8c15adc7593cffd1 # shrinks to a = {0: {0: QQ(Ratio { numer: -1, denom: 1 })}}, b = {-9223372036854775808: {0: QQ(Ratio { numer: -1, denom: 1 })}}
