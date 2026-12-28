@@ -58,6 +58,7 @@ pub use expr::{
     ArithCmp, ArithTerm, ArithTermView, ArrTerm, ArrTermView, Atom, Expr, Formula, FormulaView,
     Proposition, Quantifier, Term,
 };
+pub(crate) use expr::{ExprId, SExprNode};
 pub use pretty::ExprDisplay;
 pub use substitution::{
     rewrite, substitute, substitute_const, substitute_map, IndexOverflow, RewriteError, Rewriter,

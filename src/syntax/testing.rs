@@ -889,6 +889,46 @@ pub(crate) fn as_formula<'id>(e: Expr<'id>) -> Formula<'id> {
 }
 
 impl<'id> Fixture<'id> {
+    /// The interpretation and variable values of a reference model.
+    pub(crate) fn interpretation(
+        &self,
+        m: &Model<'id>,
+    ) -> (
+        crate::interpretation::Interpretation<'id>,
+        Vec<crate::interpretation::Scalar>,
+    ) {
+        use crate::interpretation::{Interpretation, Scalar, Value};
+        let mut interp = Interpretation::new();
+        for (s, q) in &m.consts {
+            if let Err(e) = interp.insert(&self.ctx, *s, Value::Real(q.clone())) {
+                panic!("fixture model does not fit: {e}");
+            }
+        }
+        for (s, b) in &m.props {
+            if let Err(e) = interp.insert(&self.ctx, *s, Value::Bool(*b)) {
+                panic!("fixture model does not fit: {e}");
+            }
+        }
+        for (s, a) in &m.arrays {
+            let mut value = crate::interpretation::ArrayValue::constant(a.default.floor());
+            for (i, v) in &a.points {
+                value.set(i.floor(), v.floor());
+            }
+            if let Err(e) = interp.insert(&self.ctx, *s, Value::Arr(value)) {
+                panic!("fixture model does not fit: {e}");
+            }
+        }
+        let vars = m
+            .free
+            .iter()
+            .map(|v| match v {
+                Val::Num(q) => Scalar::Real(q.clone()),
+                Val::Bool(b) => Scalar::Bool(*b),
+            })
+            .collect();
+        (interp, vars)
+    }
+
     /// `f` with each free variable replaced by its value in `m` (variables
     /// past the values given get the first value), so that `f` is closed and
     /// means what it meant at `m`.
