@@ -7,7 +7,7 @@ use crate::syntax::traverse::{memo_dfs, Step};
 use crate::syntax::types::TypFo;
 
 /// Push every quantifier of `formula` as far inward as it goes: the
-/// opposite of [`prenex`](super::prenex), as in SRK's `miniscope`.
+/// opposite of [`prenex`](super::prenex).
 ///
 /// The result is equivalent to `formula`. Working from the innermost
 /// quantifiers out, a quantifier `Q x` is moved:

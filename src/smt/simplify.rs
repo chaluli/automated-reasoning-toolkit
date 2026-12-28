@@ -1,4 +1,4 @@
-//! Simplifications that use a solver, as in SRK's `srkSimplify`.
+//! Simplifications that use a solver.
 
 use super::{Error, SatResult, Solver};
 use crate::syntax::{Context, Formula, FormulaView};
