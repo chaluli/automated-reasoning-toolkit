@@ -1,0 +1,8 @@
+[env]
+# Z3 release downloaded by the `z3` feature (z3-sys `gh-release`). Newer
+# releases normally work: the C API is stable across minor versions.
+Z3_SYS_Z3_VERSION = "5.5.0"
+
+# Prebuilt static cvc5 for the `cvc5` feature; fetch it with
+# scripts/fetch-cvc5.sh.
+CVC5_LIB_DIR = { value = ".solvers/cvc5/lib", relative = true }
