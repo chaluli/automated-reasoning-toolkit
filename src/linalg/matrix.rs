@@ -521,7 +521,7 @@ mod properties {
                     prop_assert_eq!(diff_ab.entry(r, c), &e - b.entry(r, c));
                     prop_assert_eq!(neg.entry(r, c), -&e);
                     prop_assert_eq!(scaled.entry(r, c), &k * &e);
-                    prop_assert_eq!(t.entry(c, r), e.clone());
+                    prop_assert_eq!(&t.entry(c, r), &e);
                     let de = if (r, c) == (i, j) { k.clone() } else { QQ::zero() };
                     prop_assert_eq!(with_entry.entry(r, c), &e + de);
                     let dr = if r == i { v.coeff(c) } else { QQ::zero() };

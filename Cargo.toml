@@ -3,7 +3,6 @@ name = "automated-reasoning-toolkit"
 description = "An SDK for (symbolic) automated reasoning techniques and a common interface to several solver backends"
 version = "0.1.0"
 keywords = ["automated", "symbolic", "reasoning", "logic"]
-homepage = "https://github.com/chaluli/automated-reasoning-toolkit"
 categories = ["data-structures", "mathematics"]
 
 rust-version = "1.90"
@@ -51,7 +50,7 @@ debug = "line-tables-only"  # this adds more debug symbols/info to the binary th
 unsafe_code = "forbid"
 unexpected_cfgs = "deny"
 missing_debug_implementations = "deny"
-rust-2018-idioms = "deny"
+rust_2018_idioms = { level = "deny", priority = -1 }
 missing_docs = "warn"
 
 [lints.clippy]

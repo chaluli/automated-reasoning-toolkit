@@ -112,6 +112,11 @@ pub use num_impl::{QQ, ZZ};
 #[cfg(feature = "gmp")]
 pub use rug_impl::{QQ, ZZ};
 
+// With both backends enabled, `gmp` is used and `num-rational` is not (the
+// other `num-backend` crates are used elsewhere).
+#[cfg(all(feature = "num-backend", feature = "gmp"))]
+use num_rational as _;
+
 /// How integer division rounds the exact quotient `a / b` to an integer `q`.
 ///
 /// Each mode also fixes the remainder `r = a - b*q`. For `b != 0`:

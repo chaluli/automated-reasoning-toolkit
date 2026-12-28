@@ -453,7 +453,7 @@ mod properties {
                 prop_assert_eq!(scaled.coeff(e), &k * u.coeff(e));
                 prop_assert_eq!(acc.coeff(e), u.coeff(e) + &k * v.coeff(e));
                 let term = if e == d { k.clone() } else { QQ::zero() };
-                prop_assert_eq!(QQVector::of_term(d, k.clone()).coeff(e), term.clone());
+                prop_assert_eq!(&QQVector::of_term(d, k.clone()).coeff(e), &term);
                 let mut added = u.clone();
                 added.add_term(d, k.clone());
                 prop_assert_eq!(added.coeff(e), u.coeff(e) + &term);
