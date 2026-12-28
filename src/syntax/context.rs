@@ -1,3 +1,7 @@
+//! The [`Context`] that owns all symbols and hash-consed expressions:
+//! constructors (`mk_*`), views (`view_*`), and queries on types, symbols
+//! and free variables, with the errors the checked constructors report.
+
 use std::marker::PhantomData;
 
 use std::collections::BTreeMap;
@@ -56,8 +60,9 @@ use super::vars::{VarTable, VarTyp, VarTypeError, Vars};
 /// });
 /// ```
 ///
-/// A context holds at most `u32::MAX` distinct expression nodes and 2^31
-/// symbols; constructors panic beyond that.
+/// A context holds at most `2^32` distinct expression nodes and `2^32`
+/// symbols, capacity limits like those of a `Vec`: constructors panic
+/// beyond them.
 ///
 /// Constructors hash-cons: building a node that already exists returns the
 /// existing handle. A new node also caches its type and its free de Bruijn
@@ -120,8 +125,8 @@ impl<'id> Context<'id> {
     // Safe internal accessors
     // -----------------------------------------------------------------------
 
-    /// Get an arena node by ExprId. All ExprIds are created by this context,
-    /// so this is always valid.
+    /// Get an arena node by `ExprId`. All `ExprId`s are created by this
+    /// context, so this is always valid.
     fn get_node(&self, id: ExprId) -> &SExprNode<'id> {
         &self.get_entry(id).node
     }
@@ -134,7 +139,8 @@ impl<'id> Context<'id> {
         &self.arena[id.0 as usize]
     }
 
-    /// Get a symbol entry. All Symbols are created by this context's mk_symbol.
+    /// Get a symbol entry. All Symbols are created by this context's
+    /// `mk_symbol`.
     fn get_symbol_entry(&self, sym: Symbol<'id>) -> &(String, Typ) {
         #[expect(
             clippy::indexing_slicing,
@@ -143,7 +149,8 @@ impl<'id> Context<'id> {
         &self.symbols[sym.0 as usize]
     }
 
-    /// Get a slice element by index (for mk_add/mk_or etc. with len==1).
+    /// Get a slice element by index (for `mk_add`/`mk_or` etc. with
+    /// `len == 1`).
     fn first_of<T: Copy>(slice: &[T]) -> T {
         #[expect(clippy::indexing_slicing, reason = "caller checks len >= 1")]
         slice[0]
@@ -211,6 +218,14 @@ impl<'id> Context<'id> {
         self.id_to_expr(id)
     }
 
+    /// The arithmetic term with index `index` (see [`ArithTerm::index`]),
+    /// or `None` if this context has no such term.
+    pub fn arith_term_by_index(&self, index: u32) -> Option<ArithTerm<'id>> {
+        let id = ExprId(index);
+        let in_arena = usize::try_from(index).is_ok_and(|i| i < self.arena.len());
+        (in_arena && matches!(self.id_typ(id), TypFo::Int | TypFo::Real)).then(|| self.arith(id))
+    }
+
     // -----------------------------------------------------------------------
     // Helper: wrap ExprId into typed handles
     // -----------------------------------------------------------------------
@@ -247,21 +262,27 @@ impl<'id> Context<'id> {
     ///
     /// # Panics
     ///
-    /// Panics if the context already has 2^31 symbols (so that every symbol
-    /// index is a nonnegative `i32`, as [`crate::linalg::affine`] requires).
+    /// Panics if the context already has `2^32` symbols, a capacity limit
+    /// (like that on nodes; see [`Context`]).
     pub fn mk_symbol(&mut self, name: &str, typ: Typ) -> Symbol<'id> {
         #[expect(clippy::expect_used, reason = "documented panic")]
-        let idx = i32::try_from(self.symbols.len())
-            .ok()
-            .and_then(|i| u32::try_from(i).ok())
-            .expect("Context: more than 2^31 symbols");
+        let idx = u32::try_from(self.symbols.len()).expect("Context: more than 2^32 symbols");
         self.symbols.push((name.to_string(), typ));
         Symbol(idx, PhantomData)
     }
 
     /// Register a named symbol. The name must be unique within this context.
     ///
-    /// Returns the new symbol, or `Err` if the name is already registered.
+    /// Returns the new symbol.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`NameAlreadyRegistered`] if `name` is already registered.
+    ///
+    /// # Panics
+    ///
+    /// Panics if the context already has `2^32` symbols (see
+    /// [`Context::mk_symbol`]).
     pub fn register_named_symbol(
         &mut self,
         name: &str,
@@ -382,10 +403,14 @@ impl<'id> Context<'id> {
     /// Integer division: `a / b` rounded to an integer according to
     /// `rounding` (see [`Rounding`]).
     ///
-    /// Both arguments must be `Int`, as in SMT-LIB; otherwise this returns
-    /// [`IntArgError`]. With [`Context::mk_mod`] in the same mode,
-    /// `a = b * idiv(a, b) + mod(a, b)`. [`Rounding::Euclid`] is SMT-LIB's
-    /// `div`. As in SMT-LIB, the value when `b` is zero is unspecified.
+    /// Both arguments must be `Int`, as in SMT-LIB. With [`Context::mk_mod`]
+    /// in the same mode, `a = b * idiv(a, b) + mod(a, b)`.
+    /// [`Rounding::Euclid`] is SMT-LIB's `div`. As in SMT-LIB, the value when
+    /// `b` is zero is unspecified.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`IntArgError`] if `a` or `b` is not `Int`.
     pub fn mk_idiv(
         &mut self,
         a: ArithTerm<'id>,
@@ -425,11 +450,14 @@ impl<'id> Context<'id> {
     /// The remainder of [`Context::mk_idiv`] in the same mode: `a - b *
     /// idiv(a, b)`.
     ///
-    /// Both arguments must be `Int`, as in SMT-LIB; otherwise this returns
-    /// [`IntArgError`]. [`Rounding::Euclid`] is SMT-LIB's `mod`
-    /// (`0 <= mod(a, b) < |b|`) and is a primitive node; the other modes are
-    /// expressed in terms of [`Context::mk_idiv`]. As in SMT-LIB, the value
-    /// when `b` is zero is unspecified.
+    /// Both arguments must be `Int`, as in SMT-LIB. [`Rounding::Euclid`] is
+    /// SMT-LIB's `mod` (`0 <= mod(a, b) < |b|`) and is a primitive node; the
+    /// other modes are expressed in terms of [`Context::mk_idiv`]. As in
+    /// SMT-LIB, the value when `b` is zero is unspecified.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`IntArgError`] if `a` or `b` is not `Int`.
     pub fn mk_mod(
         &mut self,
         a: ArithTerm<'id>,
@@ -516,8 +544,11 @@ impl<'id> Context<'id> {
 
     /// Array select: `a[i]`, which has type `Int`.
     ///
-    /// Arrays map `Int` to `Int`, so `idx` must be `Int`; otherwise this
-    /// returns [`IntArgError`] (argument 1).
+    /// Arrays map `Int` to `Int`, so `idx` must be `Int`.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`IntArgError`] (argument 1) if `idx` is not `Int`.
     pub fn mk_select(
         &mut self,
         arr: ArrTerm<'id>,
@@ -530,8 +561,12 @@ impl<'id> Context<'id> {
 
     /// Array store: `a[i := v]`.
     ///
-    /// Arrays map `Int` to `Int`, so `idx` and `val` must be `Int`; otherwise
-    /// this returns [`IntArgError`] (argument 1 or 2).
+    /// Arrays map `Int` to `Int`, so `idx` and `val` must be `Int`.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`IntArgError`] (argument 1 or 2) if `idx` or `val` is not
+    /// `Int`.
     pub fn mk_store(
         &mut self,
         arr: ArrTerm<'id>,
@@ -631,10 +666,15 @@ impl<'id> Context<'id> {
 
     /// Universal quantification (de Bruijn): `body`'s variable 0 is bound.
     ///
-    /// Fails if the body uses the bound variable at a type other than `typ`,
-    /// or uses any variable at two different types. `name` is only for
-    /// printing, but it is part of the expression: alpha-equivalent formulas
-    /// with different binder names are different handles.
+    /// `name` is only for printing, but it is part of the expression:
+    /// alpha-equivalent formulas with different binder names are different
+    /// handles.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`VarTypeError::Binder`] if `body` uses the bound variable at a
+    /// type other than `typ`, and [`VarTypeError::Conflict`] if it uses any
+    /// variable at two different types.
     pub fn mk_forall(
         &mut self,
         name: &str,
@@ -648,10 +688,15 @@ impl<'id> Context<'id> {
 
     /// Existential quantification (de Bruijn): `body`'s variable 0 is bound.
     ///
-    /// Fails if the body uses the bound variable at a type other than `typ`,
-    /// or uses any variable at two different types. `name` is only for
-    /// printing, but it is part of the expression: alpha-equivalent formulas
-    /// with different binder names are different handles.
+    /// `name` is only for printing, but it is part of the expression:
+    /// alpha-equivalent formulas with different binder names are different
+    /// handles.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`VarTypeError::Binder`] if `body` uses the bound variable at a
+    /// type other than `typ`, and [`VarTypeError::Conflict`] if it uses any
+    /// variable at two different types.
     pub fn mk_exists(
         &mut self,
         name: &str,
@@ -682,7 +727,10 @@ impl<'id> Context<'id> {
 
     /// Create a constant: the application of `sym` to no arguments.
     ///
-    /// Fails if `sym` is a function symbol that takes arguments.
+    /// # Errors
+    ///
+    /// Returns [`AppError::Arity`] if `sym` is a function symbol that takes
+    /// arguments.
     pub fn mk_const(&mut self, sym: Symbol<'id>) -> Result<Expr<'id>, AppError> {
         self.mk_app(sym, &[])
     }
@@ -692,7 +740,12 @@ impl<'id> Context<'id> {
     /// A symbol of type `Fun(params, _)` takes `params.len()` arguments; a
     /// symbol of any other type takes none. Each argument's type must be a
     /// subtype of its parameter's type (`int` is a subtype of `real`).
-    /// Fails if the number or the types of the arguments don't match.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`AppError::Arity`] if the number of arguments is wrong, and
+    /// [`AppError::ArgType`] if an argument's type is not a subtype of its
+    /// parameter's.
     pub fn mk_app(&mut self, sym: Symbol<'id>, args: &[Expr<'id>]) -> Result<Expr<'id>, AppError> {
         let params: &[TypFo] = match self.typ_symbol(sym) {
             Typ::Fun(params, _) => params,
@@ -785,6 +838,14 @@ impl<'id> Context<'id> {
     /// The cached free variables of a node.
     pub(crate) fn id_vars(&self, id: ExprId) -> Vars {
         self.get_entry(id).vars
+    }
+
+    /// Is de Bruijn variable `index` free in the node `id`? Takes time
+    /// linear in the number of its free variables.
+    pub(crate) fn has_free_var(&self, id: ExprId, index: u32) -> bool {
+        self.var_table
+            .iter(self.id_vars(id))
+            .any(|(i, _)| i == index)
     }
 
     /// The first free variable of `sub` that is not a free variable of
@@ -935,9 +996,14 @@ impl<'id> Context<'id> {
     ///
     /// Indices are relative to `expr` itself: a variable with index `v`
     /// under `d` quantifiers is reported as `v - d`, and variables bound by a
-    /// quantifier inside `expr` are not reported. Fails if a free variable is
-    /// used at two different types. Takes time linear in the number of free
-    /// variables: they are cached when the expression is built.
+    /// quantifier inside `expr` are not reported. Takes time linear in the
+    /// number of free variables: they are cached when the expression is
+    /// built.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`VarTypeError::Conflict`] if a free variable is used at two
+    /// different types.
     pub fn free_vars(
         &self,
         expr: impl Into<Expr<'id>>,
@@ -967,6 +1033,11 @@ impl<'id> Context<'id> {
     /// variable only at the binder's type, and a conflict on any other
     /// variable of a quantifier's body is a conflict on a free variable of
     /// the quantified formula.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`VarTypeError::Conflict`] for a free variable of `expr` that
+    /// is used at two different types.
     pub fn check_vars(&self, expr: impl Into<Expr<'id>>) -> Result<(), VarTypeError> {
         match self.var_table.conflict(self.id_vars(expr.into().id())) {
             Some(e) => Err(e),
@@ -1116,16 +1187,23 @@ pub enum AppError {
     /// The symbol named `symbol` takes `expected` arguments but was given
     /// `found`.
     Arity {
+        /// The symbol's display name.
         symbol: String,
+        /// The number of parameters of the symbol's type.
         expected: usize,
+        /// The number of arguments given.
         found: usize,
     },
     /// Argument `index` has type `found`, which is not a subtype of the
     /// parameter type `expected`.
     ArgType {
+        /// The symbol's display name.
         symbol: String,
+        /// The position of the argument, counting from 0.
         index: usize,
+        /// The parameter's type.
         expected: TypFo,
+        /// The argument's type.
         found: TypFo,
     },
 }
@@ -1182,9 +1260,13 @@ impl std::error::Error for IntArgError {}
 /// An operation whose arguments must be `Int`; see [`IntArgError`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum IntOp {
+    /// [`Context::mk_idiv`].
     Idiv,
+    /// [`Context::mk_mod`].
     Mod,
+    /// [`Context::mk_select`].
     Select,
+    /// [`Context::mk_store`].
     Store,
 }
 
@@ -1470,21 +1552,23 @@ mod properties {
             with_fixture(|fx| {
                 let phi = fx.formula(&phi);
                 let syms = fx.ctx.symbols(phi);
-                let all: Vec<_> = fx.ints.iter().chain(&fx.reals).chain(&fx.props).copied().collect();
+                let all: Vec<_> = fx.all_symbols();
                 let fresh_int = fx.ctx.mk_symbol("fresh", Typ::Int);
                 let fresh_bool = fx.ctx.mk_symbol("fresh_p", Typ::Bool);
+                let fresh_arr = fx.ctx.mk_symbol("fresh_a", Typ::Arr);
                 let consts: Vec<_> = all.iter().map(|s| (*s, fx.constant(*s))).collect();
-                let (fi, fb) = (fx.constant(fresh_int), fx.constant(fresh_bool));
+                let (fi, fb, fa) = (fx.constant(fresh_int), fx.constant(fresh_bool), fx.constant(fresh_arr));
                 prop_assert!(syms.iter().all(|s| all.contains(s)));
                 for s in &all {
                     let target = *s;
                     let replace = |x| {
                         if x != target {
-                            consts.iter().find(|(c, _)| *c == x).map_or(fi, |(_, e)| *e)
-                        } else if matches!(consts.iter().find(|(c, _)| *c == x), Some((_, Expr::Formula(_)))) {
-                            fb
-                        } else {
-                            fi
+                            return consts.iter().find(|(c, _)| *c == x).map_or(fi, |(_, e)| *e);
+                        }
+                        match consts.iter().find(|(c, _)| *c == x) {
+                            Some((_, Expr::Formula(_))) => fb,
+                            Some((_, Expr::ArrTerm(_))) => fa,
+                            _ => fi,
                         }
                     };
                     let replaced = substitute_const(&mut fx.ctx, &replace, phi.into())?;

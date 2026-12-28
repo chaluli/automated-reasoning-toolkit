@@ -11,7 +11,7 @@ use std::fmt;
 use hashbrown::HashSet;
 
 use super::context::Context;
-use super::expr::{Expr, ExprId, SExprNode};
+use super::expr::{Expr, ExprId, Formula, SExprNode};
 use super::symbol::{Symbol, SymbolMap};
 use super::traverse::{map_with_depth, rebuild, try_memo_dfs, Step};
 use super::types::{is_subtype, TypFo};
@@ -25,25 +25,35 @@ pub type Rewriter<'a, 'id> = dyn Fn(&mut Context<'id>, Expr<'id>) -> Expr<'id> +
 // De Bruijn index shifting
 // ---------------------------------------------------------------------------
 
-/// Shift every free de Bruijn variable of `id` up by `by`.
+/// Shift up by `by` every free de Bruijn variable of `id` whose index is at
+/// least `at`; variables below `at` are unchanged.
 ///
-/// Used to move an expression under `by` additional binders without
-/// capturing its free variables. Panics if an index would exceed `u32::MAX`
-/// (wrapping would silently capture the variable); see [`Context::mk_var`].
-fn shift_free_vars<'id>(ctx: &mut Context<'id>, by: u32, id: ExprId) -> ExprId {
+/// With `at = 0` this moves an expression under `by` additional binders
+/// without capturing its free variables. With `at > 0` it inserts `by`
+/// binders between the innermost `at` enclosing binders and the rest.
+///
+/// # Errors
+///
+/// Returns [`IndexOverflow`] if an index would exceed `u32::MAX` (wrapping
+/// would silently capture the variable).
+pub(crate) fn shift_vars<'id>(
+    ctx: &mut Context<'id>,
+    at: u32,
+    by: u32,
+    id: ExprId,
+) -> Result<ExprId, IndexOverflow> {
     if by == 0 {
-        return id;
+        return Ok(id);
     }
-    let shifted = map_with_depth(
+    map_with_depth(
         ctx,
         id,
         &mut |ctx, depth, id| {
-            Ok::<_, Infallible>(match *ctx.node(id) {
+            Ok(match *ctx.node(id) {
                 // Closed subexpressions are unchanged.
                 _ if ctx.id_vars(id).is_empty() => Some(id),
-                SExprNode::Var(v, typ) if v >= depth => {
-                    #[expect(clippy::expect_used, reason = "documented on `Context::mk_var`")]
-                    let shifted = v.checked_add(by).expect("de Bruijn index overflow");
+                SExprNode::Var(v, typ) if v >= depth.saturating_add(at) => {
+                    let shifted = v.checked_add(by).ok_or(IndexOverflow)?;
                     Some(ctx.intern_node(SExprNode::Var(shifted, typ)))
                 }
                 SExprNode::Var(..) => Some(id),
@@ -51,10 +61,21 @@ fn shift_free_vars<'id>(ctx: &mut Context<'id>, by: u32, id: ExprId) -> ExprId {
             })
         },
         &mut |_, _| Ok(()),
-    );
-    let Ok(shifted) = shifted;
-    shifted
+    )
 }
+
+/// Error returned when moving an expression under binders would take a
+/// free de Bruijn variable's index past `u32::MAX`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct IndexOverflow;
+
+impl fmt::Display for IndexOverflow {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "a de Bruijn index would exceed u32::MAX")
+    }
+}
+
+impl std::error::Error for IndexOverflow {}
 
 // ---------------------------------------------------------------------------
 // Substitution
@@ -68,21 +89,37 @@ pub enum SubstError {
     /// The replacement for free variable `index` has type `found`, but the
     /// variable has type `expected`.
     Var {
+        /// The variable's de Bruijn index, relative to the substituted
+        /// expression.
         index: u32,
+        /// The variable's type.
         expected: TypFo,
+        /// The replacement's type.
         found: TypFo,
     },
     /// The replacement for the constant `symbol` has type `found`, but the
     /// constant has type `expected`.
     Const {
+        /// The constant's display name.
         symbol: String,
+        /// The constant's type.
         expected: TypFo,
+        /// The replacement's type.
         found: TypFo,
     },
     /// The result uses a free variable at two different types (for
     /// example, two replacements contain the same variable at different
     /// types).
     Vars(VarTypeError),
+    /// Moving a replacement under the binders above what it replaces would
+    /// take one of its free variables' indices past `u32::MAX`.
+    Overflow(IndexOverflow),
+}
+
+impl From<IndexOverflow> for SubstError {
+    fn from(e: IndexOverflow) -> Self {
+        Self::Overflow(e)
+    }
 }
 
 impl fmt::Display for SubstError {
@@ -105,6 +142,7 @@ impl fmt::Display for SubstError {
                 "replacement for constant `{symbol}` has type {found}, expected {expected}"
             ),
             SubstError::Vars(e) => write!(f, "substitution result is ill-typed: {e}"),
+            SubstError::Overflow(e) => write!(f, "substitution failed: {e}"),
         }
     }
 }
@@ -138,15 +176,84 @@ fn check_const<'id>(
     }
 }
 
+/// Renumber the free de Bruijn variables of `id`: free variable `i`
+/// becomes `rename(i)`. Bound variables are unchanged.
+///
+/// `rename` must not map two free variables of `id` used at different
+/// types to the same index, nor any free variable to an index above the
+/// largest free variable of `id` (or above 1, for [`swap_innermost_vars`]). Used to drop a binder whose variable does not
+/// occur (`|i| i - 1`, given that variable 0 is not free) and to swap two
+/// adjacent binders.
+pub(crate) fn rename_vars<'id>(
+    ctx: &mut Context<'id>,
+    id: ExprId,
+    rename: impl Fn(u32) -> u32,
+) -> ExprId {
+    let renamed = map_with_depth(
+        ctx,
+        id,
+        &mut |ctx, depth, id| {
+            Ok::<_, Infallible>(match *ctx.node(id) {
+                _ if ctx.id_vars(id).is_empty() => Some(id),
+                SExprNode::Var(v, typ) if v >= depth => {
+                    #[expect(
+                        clippy::expect_used,
+                        reason = "`rename` maps no free variable above the largest, and `depth` binders fit in a context"
+                    )]
+                    let index = rename(v - depth)
+                        .checked_add(depth)
+                        .expect("de Bruijn index overflow");
+                    Some(ctx.intern_node(SExprNode::Var(index, typ)))
+                }
+                SExprNode::Var(..) => Some(id),
+                _ => None,
+            })
+        },
+        &mut |_, _| Ok(()),
+    );
+    let Ok(renamed) = renamed;
+    renamed
+}
+
+/// Swap de Bruijn variables 0 and 1 of `id`: the variables of the two
+/// innermost binders around it, so that the binders can be swapped.
+pub(crate) fn swap_innermost_vars<'id>(ctx: &mut Context<'id>, id: ExprId) -> ExprId {
+    rename_vars(ctx, id, |i| match i {
+        0 => 1,
+        1 => 0,
+        i => i,
+    })
+}
+
+/// [`rewrite`] for a formula, with only an `up` rewriter that must give an
+/// equivalent formula for each formula, of a subtype for each term, and no
+/// new free variables (so rewriting cannot fail).
+pub(crate) fn rewrite_formula<'id>(
+    ctx: &mut Context<'id>,
+    up: &Rewriter<'_, 'id>,
+    formula: Formula<'id>,
+) -> Formula<'id> {
+    match rewrite(ctx, None, Some(up), formula.into()) {
+        Ok(Expr::Formula(f)) => f,
+        // Unreachable, given what `up` must do.
+        _ => formula,
+    }
+}
+
 /// Replace each free de Bruijn variable `i` of type `typ` with `subst(i, typ)`.
 ///
 /// Capture is avoided by shifting the substituted expression under binders.
 /// `subst` must be deterministic: results are memoised. Stops at the first
-/// error, without calling `subst` again. Returns
-/// [`SubstError::Var`] if a replacement that is used has a type that is not
-/// a subtype of the variable's.
-/// Returns [`SubstError::Vars`] if the result uses a free variable at two
-/// types.
+/// error, without calling `subst` again.
+///
+/// # Errors
+///
+/// Returns [`SubstError::Var`] if a replacement that is used has a type that
+/// is not a subtype of the variable's, [`SubstError::Vars`] if the result
+/// uses a free variable at two types, and [`SubstError::Overflow`] if
+/// moving a replacement under binders would take one of its free
+/// variables' indices past `u32::MAX`.
+///
 pub fn substitute<'id, F>(
     ctx: &mut Context<'id>,
     subst: &F,
@@ -172,7 +279,7 @@ where
                         found,
                     });
                 }
-                Ok(Some(shift_free_vars(ctx, depth, replacement.id())))
+                Ok(Some(shift_vars(ctx, 0, depth, replacement.id())?))
             }
             SExprNode::Var(..) => Ok(Some(id)),
             _ => Ok(None),
@@ -187,10 +294,15 @@ where
 /// Function applications (non-nullary) are not replaced, though their
 /// arguments are. Capture is avoided. `subst` must be deterministic: results
 /// are memoised. Stops at the first error, without calling `subst` again.
-/// Returns [`SubstError::Const`] if a replacement that is used
-/// has a type that is not a subtype of the constant's.
-/// Returns [`SubstError::Vars`] if the result uses a free variable at two
-/// types.
+///
+/// # Errors
+///
+/// Returns [`SubstError::Const`] if a replacement that is used has a type
+/// that is not a subtype of the constant's, [`SubstError::Vars`] if the
+/// result uses a free variable at two types, and [`SubstError::Overflow`]
+/// if moving a replacement under binders would take one of its free
+/// variables' indices past `u32::MAX`.
+///
 pub fn substitute_const<'id, F>(
     ctx: &mut Context<'id>,
     subst: &F,
@@ -207,7 +319,7 @@ where
                 let sym = *sym;
                 let replacement = subst(sym);
                 check_const(ctx, sym, id, replacement)?;
-                Ok(Some(shift_free_vars(ctx, depth, replacement.id())))
+                Ok(Some(shift_vars(ctx, 0, depth, replacement.id())?))
             }
             _ => Ok(None),
         },
@@ -220,11 +332,16 @@ where
 /// expression.
 ///
 /// Symbols not in the map are left unchanged. Capture is avoided. Stops at
-/// the first error. Returns
-/// [`SubstError::Const`] if a replacement that is used has a type that is not
-/// a subtype of the constant's.
-/// Returns [`SubstError::Vars`] if the result uses a free variable at two
-/// types.
+/// the first error.
+///
+/// # Errors
+///
+/// Returns [`SubstError::Const`] if a replacement that is used has a type
+/// that is not a subtype of the constant's, [`SubstError::Vars`] if the
+/// result uses a free variable at two types, and [`SubstError::Overflow`]
+/// if moving a replacement under binders would take one of its free
+/// variables' indices past `u32::MAX`.
+///
 pub fn substitute_map<'id>(
     ctx: &mut Context<'id>,
     map: &SymbolMap<'id, Expr<'id>>,
@@ -237,7 +354,7 @@ pub fn substitute_map<'id>(
             SExprNode::App(sym, args) if args.is_empty() => Ok(Some(match map.get(sym) {
                 Some(replacement) => {
                     check_const(ctx, *sym, id, *replacement)?;
-                    shift_free_vars(ctx, depth, replacement.id())
+                    shift_vars(ctx, 0, depth, replacement.id())?
                 }
                 None => id,
             })),
@@ -257,14 +374,23 @@ pub fn substitute_map<'id>(
 pub enum RewriteError {
     /// A rewriter replaced an expression of type `expected` with one of type
     /// `found`, which is not a subtype of it.
-    Type { expected: TypFo, found: TypFo },
+    Type {
+        /// The type of the rewriter's input.
+        expected: TypFo,
+        /// The type of its result.
+        found: TypFo,
+    },
     /// Rewriting an expression reached that same expression again, because
     /// `down` returned an expression containing its input.
     Cycle,
     /// A rewriter's result has free variable `index` (relative to the
     /// rewritten subexpression), which its input does not have at the same
     /// type.
-    NewFreeVar { index: u32 },
+    NewFreeVar {
+        /// The new variable's de Bruijn index, relative to the rewritten
+        /// subexpression.
+        index: u32,
+    },
 }
 
 impl fmt::Display for RewriteError {
@@ -291,8 +417,8 @@ impl std::error::Error for RewriteError {}
 ///
 /// - `down` is applied to each node before its children are rewritten. Its
 ///   result's children are then rewritten in turn, so `down` must not return
-///   an expression that contains its input (other than the input itself):
-///   that is reported as [`RewriteError::Cycle`]. A `down` that keeps
+///   an expression that contains its input (other than the input itself).
+///   A `down` that keeps
 ///   producing new expressions forever is not detected and does not
 ///   terminate.
 /// - `up` is applied to each node after its children have been rewritten.
@@ -303,14 +429,21 @@ impl std::error::Error for RewriteError {}
 /// subexpression regardless of how many binders enclose it. So a rewriter
 /// must not introduce free variables (they would be captured by whatever
 /// binders enclose the position): each free variable of its result must be
-/// a free variable of its input, at the same type, or this returns
-/// [`RewriteError::NewFreeVar`]. Use [`substitute`] to introduce variables.
+/// a free variable of its input, at the same type. Use [`substitute`] to
+/// introduce variables.
 ///
 /// Both functions must be deterministic: results are memoised per node.
 /// Rewriting stops at the first error: neither function is called again.
 /// Each must return an expression whose type is a subtype of its input's
-/// (`Int` may replace `Real`, but not the reverse); otherwise this returns
-/// [`RewriteError::Type`].
+/// (`Int` may replace `Real`, but not the reverse).
+///
+/// # Errors
+///
+/// Returns [`RewriteError::Type`] if a rewriter's result has a type that is
+/// not a subtype of its input's, [`RewriteError::NewFreeVar`] if it has a
+/// free variable its input does not have at the same type, and
+/// [`RewriteError::Cycle`] if `down` returns an expression that contains its
+/// input (other than the input itself).
 pub fn rewrite<'id>(
     ctx: &mut Context<'id>,
     down: Option<&Rewriter<'_, 'id>>,
@@ -383,7 +516,57 @@ mod tests {
         }
     }
 
+    /// Lift an error into a test failure.
+    fn fail(e: impl std::fmt::Display) -> TestCaseError {
+        TestCaseError::fail(e.to_string())
+    }
+
     proptest! {
+        /// Substituting a variable whose index is near `u32::MAX` under `d`
+        /// binders fails exactly when its shifted index would not fit, and
+        /// otherwise leaves it free at its own index.
+        #[test]
+        fn substitution_overflows_exactly_past_u32_max(
+            d in 0..4_u32,
+            index in (u32::MAX - 5)..=u32::MAX,
+            by_const in any::<bool>(),
+        ) {
+            Context::scope(|mut ctx| {
+                // `exists^d. p`, where `p` is free variable 0 or the
+                // constant `c`, to be replaced by variable `index`.
+                let c = ctx.mk_symbol("c", Typ::Bool);
+                let (p, replacement) = if by_const {
+                    (ctx.mk_const(c).map_err(fail)?, ctx.mk_var(index, TypFo::Bool))
+                } else {
+                    (ctx.mk_var(d, TypFo::Bool), ctx.mk_var(index, TypFo::Bool))
+                };
+                let Expr::Formula(mut phi) = p else {
+                    return Err(TestCaseError::fail("not a formula"));
+                };
+                for _ in 0..d {
+                    phi = ctx.mk_exists("x", TypFo::Bool, phi).map_err(fail)?;
+                }
+                let result = if by_const {
+                    substitute_const(&mut ctx, &|_| replacement, phi.into())
+                } else {
+                    // Only variable 0 is free.
+                    substitute(&mut ctx, &|_, _| replacement, phi.into())
+                };
+                match result {
+                    Ok(e) => {
+                        prop_assert!(index.checked_add(d).is_some());
+                        let free = ctx.free_vars(e).map_err(fail)?;
+                        prop_assert_eq!(free.into_iter().collect::<Vec<_>>(), vec![(index, TypFo::Bool)]);
+                    }
+                    Err(e) => {
+                        prop_assert!(index.checked_add(d).is_none());
+                        prop_assert_eq!(e, SubstError::Overflow(IndexOverflow));
+                    }
+                }
+                Ok(())
+            })?;
+        }
+
         /// Substitution lemma: `phi[sigma]` holds in `m` iff `phi` holds in
         /// `m` updated so that each free variable `i` takes the value of
         /// `sigma(i)` in `m`. Replacements may mention free variables, so this
@@ -440,7 +623,7 @@ mod tests {
                     return Err(TestCaseError::fail("fixture has no integer symbols"));
                 };
                 // Every other constant is mapped to itself.
-                let syms: Vec<Symbol<'_>> = fx.ints.iter().chain(&fx.reals).chain(&fx.props).copied().collect();
+                let syms: Vec<Symbol<'_>> = fx.all_symbols();
                 let consts: Vec<(Symbol<'_>, Expr<'_>)> = syms.iter().map(|s| (*s, fx.constant(*s))).collect();
                 let subst = |s| {
                     match consts.iter().find(|(c, _)| *c == s && s != k) {
@@ -495,7 +678,7 @@ mod tests {
                 let phi: Expr<'_> = fx.formula(&phi).into();
                 let replacements: [Expr<'_>; 2] = [fx.term(&t).into(), fx.formula(&psi).into()];
                 let consts: Vec<Symbol<'_>> =
-                    fx.ints.iter().chain(&fx.reals).chain(&fx.props).copied().collect();
+                    fx.all_symbols();
                 let identity: Vec<(Symbol<'_>, Expr<'_>)> =
                     consts.iter().map(|&s| (s, fx.constant(s))).collect();
                 let free = fx.ctx.free_vars(phi)?;
@@ -542,7 +725,7 @@ mod tests {
                 let by_var = substitute(&mut fx.ctx, &|i, _| vars.get(i as usize).copied().unwrap_or(fallback), phi)?;
                 prop_assert_eq!(by_var, phi);
 
-                let syms: Vec<Symbol<'_>> = fx.ints.iter().chain(&fx.reals).chain(&fx.props).copied().collect();
+                let syms: Vec<Symbol<'_>> = fx.all_symbols();
                 let consts: Vec<(Symbol<'_>, Expr<'_>)> = syms.iter().map(|s| (*s, fx.constant(*s))).collect();
                 let by_const = substitute_const(
                     &mut fx.ctx,
@@ -578,7 +761,7 @@ mod tests {
                 let phi: Expr<'_> = fx.formula(&phi).into();
                 let replacements: [Expr<'_>; 2] = [fx.term(&t).into(), fx.formula(&psi).into()];
                 let consts: Vec<Symbol<'_>> =
-                    fx.ints.iter().chain(&fx.reals).chain(&fx.props).copied().collect();
+                    fx.all_symbols();
                 let occurring = fx.ctx.symbols(phi);
                 for r in replacements {
                     let found = fx.ctx.expr_typ(r);
@@ -695,6 +878,7 @@ mod tests {
                     .clone()
                     .into_iter()
                     .chain(fx.props.clone())
+                    .chain(fx.arrays.clone())
                     .map(|s| (s, fx.constant(s)))
                     .collect();
                 let result = substitute_const(&mut fx.ctx, &|s| {
