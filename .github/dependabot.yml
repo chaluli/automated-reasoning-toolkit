@@ -7,9 +7,17 @@ updates:
     open-pull-requests-limit: 1
     allow:
       - dependency-type: all
+    ignore:
+      # num-rational 0.4, the latest release, is built on num-bigint 0.4, and
+      # the two must agree. Remove this once num-rational supports 0.5.
+      - dependency-name: num-bigint
+        versions: [">= 0.5"]
     groups:
+      # Minor and patch updates together; each major update in a PR of its
+      # own, so that one breaking update does not hold back the rest.
       rust-dependencies:
         patterns: ["*"]
+        update-types: [minor, patch]
   - package-ecosystem: github-actions
     directories:
       - /
